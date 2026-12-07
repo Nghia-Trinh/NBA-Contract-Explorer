@@ -41,7 +41,6 @@ vignettes/*.pdf
 .env
 
 # pkgdown site
-docs/
 
 # translation temp files
 po/*~
@@ -53,3 +52,6 @@ rsconnect/
 src/*.o
 src/*.so
 src/*.dll
+
+# Project: keep the cached scrapes the Shiny app needs on Posit Connect Cloud
+!data_cache/
