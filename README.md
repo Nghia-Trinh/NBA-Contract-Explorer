@@ -4,9 +4,20 @@ STAT 6341 (Sports Analytics, SMU) final project by Nolan Trinh.
 
 A front office wants to spend its salary cap (AAV) on a roster that finishes top six in its conference. This project asks, **before a season starts**, how likely it is that each contract turns out to be a *bargain*, meaning the player produces more than he is paid.
 
-**Live app (GitHub Pages):** https://nghia-trinh.github.io/nba-contract-explorer/
+**Live app (GitHub Pages):** https://nghia-trinh.github.io/NBA-Contract-Explorer/
 
-![Home](images/app_home.png)
+> [!WARNING]
+> **Performance disclaimer.** GitHub Pages cannot run an R server, so the app runs R inside your browser
+> (webR via [shinylive](https://posit-dev.github.io/r-shinylive/)). The **first visit takes about 30–90 seconds**
+> while R and its packages download; a loading screen with a preview of the landing page shows in the meantime.
+> Later visits are faster because the browser caches R. Charts, filters and the price what-if can respond more
+> slowly than on a server, and phones or older laptops are slowest; desktop Chrome, Edge or Firefox works best.
+> The model results are not affected: they are computed offline in `analysis.qmd`. For a fast live demo, run the
+> app locally with `shiny::runApp("app")`.
+
+**Landing page:**
+
+![Landing page](images/app_home.png)
 
 ## Repository layout
 
@@ -14,6 +25,7 @@ A front office wants to spend its salary cap (AAV) on a roster that finishes top
 analysis.qmd                  # the whole study, in the course's tidymodels style
 app/app.R                     # Shiny app (reads app/app_data.rds)
 app/app_data.rds              # small data file written by analysis.qmd
+site/loading-notice.html      # loading screen + performance note added to the Pages site
 data/                         # contract-season panel 2021-22 to 2026-27, and Spotrac contracts (future commitments)
 slides/                       # final presentation
 images/                       # app screenshots
@@ -54,7 +66,7 @@ shiny::runApp("app")
 
 ## Deployment
 
-The app runs in the browser with [shinylive](https://posit-dev.github.io/r-shinylive/) (webR), so GitHub Pages can host it without a server. Every push to `main` that touches `app/` runs `.github/workflows/pages.yml`, which exports the app and publishes it. One-time setup: **Settings → Pages → Source: GitHub Actions**. The first load downloads R packages into the browser and takes 20–60 seconds.
+The app runs in the browser with [shinylive](https://posit-dev.github.io/r-shinylive/) (webR), so GitHub Pages can host it without a server. Every push to `main` that touches `app/` runs `.github/workflows/pages.yml`, which exports the app and publishes it. One-time setup: **Settings → Pages → Source: GitHub Actions**. The workflow also adds `site/loading-notice.html` (loading screen, performance note and landing-page preview) to the exported page.
 
 ![Market](images/app_market.png)
 ![Bargain Finder](images/app_bargain_finder.png)

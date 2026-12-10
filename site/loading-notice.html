@@ -1,0 +1,44 @@
+<!-- Injected into the shinylive index.html by .github/workflows/pages.yml -->
+<style>
+  #nba-loading { position:fixed; inset:0; z-index:9999; background:#0B0B0B; color:#fff; overflow:auto;
+    font-family:'Helvetica Neue', Arial, sans-serif; display:flex; flex-direction:column; align-items:center;
+    padding:28px 16px; }
+  #nba-loading h1 { margin:0 0 6px; font-size:30px; }
+  #nba-loading .bar { width:min(520px,90vw); height:8px; background:#2a2a2a; border-radius:4px; overflow:hidden; margin:14px 0; }
+  #nba-loading .bar div { height:100%; width:35%; background:#EE6730; border-radius:4px; animation:nba-slide 1.4s ease-in-out infinite; }
+  @keyframes nba-slide { 0% { margin-left:-35%; } 100% { margin-left:100%; } }
+  #nba-loading .warn { max-width:760px; background:#1c1c1c; border-left:5px solid #EE6730; padding:12px 16px;
+    font-size:15px; line-height:1.45; margin-bottom:16px; }
+  #nba-loading img { width:min(1000px,94vw); border-radius:10px; border:2px solid #EE6730; opacity:.92; }
+  #nba-loading .cap { color:#F7B38E; font-size:13px; margin:8px 0 0; }
+  #nba-loading button { margin-top:10px; background:#EE6730; color:#fff; border:0; border-radius:6px; padding:7px 14px; cursor:pointer; }
+</style>
+<div id="nba-loading">
+  <h1>NBA Roster Planner</h1>
+  <div>Loading the app&hellip;</div>
+  <div class="bar"><div></div></div>
+  <div class="warn"><strong>Performance note:</strong> this site runs R entirely inside your browser (webR via
+    shinylive), because GitHub Pages cannot run an R server. The <strong>first visit takes about 30&ndash;90 seconds</strong>
+    while R and its packages download; later visits are faster because the browser caches them. Charts and the
+    price what-if can also respond more slowly than on a server, and phones or older laptops will be slowest.
+    Desktop Chrome, Edge or Firefox is recommended.</div>
+  <img src="app_home.png" alt="Preview of the app's landing page">
+  <p class="cap">Preview of the landing page. This screen closes on its own when the app is ready.</p>
+  <button onclick="document.getElementById('nba-loading').remove()">Hide this screen</button>
+</div>
+<script>
+  (function () {
+    var t0 = Date.now();
+    var timer = setInterval(function () {
+      var box = document.getElementById('nba-loading');
+      if (!box) return clearInterval(timer);
+      var ready = false;
+      try {
+        var f = document.querySelector('iframe');
+        var d = f && f.contentDocument;
+        ready = !!(d && d.querySelector('.navbar') && !d.documentElement.classList.contains('shiny-busy'));
+      } catch (e) {}
+      if (ready || Date.now() - t0 > 180000) { box.remove(); clearInterval(timer); }
+    }, 500);
+  })();
+</script>
