@@ -53,5 +53,9 @@ src/*.o
 src/*.so
 src/*.dll
 
-# Project: keep the cached scrapes the Shiny app needs on Posit Connect Cloud
-!data_cache/
+
+
+_site/
+analysis_files/
+analysis.html
+Rplots.pdf

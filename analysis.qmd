@@ -1,0 +1,417 @@
+---
+title: "NBA Roster Planner: Is This Contract a Bargain?"
+subtitle: "STAT 6341 Final Project"
+author: "Nolan Trinh"
+format:
+  html:
+    toc: true
+    code-fold: show
+    embed-resources: true
+execute:
+  message: false
+  warning: false
+---
+
+**Goal.** Help a front office spend its cap (Average Annual Value, AAV) on a roster that finishes
+top six in its conference: before each season, estimate the chance that a contract turns out to be a
+**bargain**, meaning the player produces more than he is paid.
+
+**Plan.** Stage 1 prices production with a linear regression of log(AAV). A season is a bargain when the
+Stage 1 price of what the player actually produced beats his AAV. Stage 2 predicts that outcome before
+the season with a set of classifiers, a stacked ensemble, the pretrained lasso and a Bayesian
+logistic regression.
+
+Render from the repository root: `quarto render analysis.qmd`. The last chunk writes `app/app_data.rds`,
+the only file the Shiny app reads.
+
+```{r setup}
+library(tidyverse)
+library(tidymodels)
+library(stacks)
+library(ptLasso)
+library(rstanarm)
+library(bayesplot)
+library(tictoc)
+tidymodels_prefer()
+
+options(mc.cores = parallel::detectCores())
+set.seed(6341)
+```
+
+## Data
+
+One row per contract per season, 2021-22 to 2026-27 (Spotrac contracts; Basketball-Reference,
+xRAPM.com and NBA.com stats). **The stats on a row come from the season before that row**, so a
+contract's first row holds the platform year the deal was priced on, and the next row shows how the
+player actually played.
+
+```{r dataload}
+panel <- read_csv("data/nba_contracts_by_season_2021_2026.csv")
+
+dim(panel)
+
+nba <- panel |>
+  mutate(pkey = coalesce(player_id, player),           # 23 rookies have no BBRef id yet
+         years_left = end - season_start + 1) |>
+  group_by(contract_id) |>
+  mutate(first_no_stats = first(no_prior_nba_stats[contract_year_num == 1], default = 0)) |>
+  ungroup() |>
+  mutate(contract_type = case_when(first_no_stats == 1        ~ "Rookie scale",
+                                   signed_early_extension == 1 ~ "Extension",
+                                   aav < 3.5e6                 ~ "Minimum",
+                                   TRUE                        ~ "Veteran FA"))
+
+## Two-way deals and sub-$1M deals have CBA-set pay; rows with no prior NBA stats have no predictors
+nba_model <- nba |>
+  filter(two_way == 0, aav >= 1e6, no_prior_nba_stats == 0)
+
+nrow(nba_model)
+```
+
+The outcome needs the *next* season's stats, which sit on the player's next row. Shift every row back
+one season and join.
+
+```{r realized}
+stats_cols <- c("g", "mpg", "availability_pct", "pts_pg", "trb_pg", "ast_pg", "stl_pg", "blk_pg")
+
+realized <- nba |>
+  filter(no_prior_nba_stats == 0) |>
+  select(pkey, season_start, all_of(stats_cols)) |>
+  mutate(season_start = season_start - 1) |>
+  rename_with(~ paste0("real_", .x), all_of(stats_cols))
+
+nba_model <- nba_model |>
+  left_join(realized, by = c("pkey", "season_start")) |>
+  mutate(labeled = !is.na(real_g))
+
+## Always do a sanity check!
+nba_model |> count(season_start, labeled)
+```
+
+## Train/test split by player
+
+Seasons of the same player are not independent, so the split is on **players**: no player is in both
+the training and the test set (75/25, stratified on salary).
+
+```{r truesplit}
+players <- nba_model |>
+  group_by(pkey) |>
+  summarise(max_log_aav = max(log_aav))
+
+player_split <- initial_split(players, prop = 0.75, strata = max_log_aav)
+train_players <- training(player_split)$pkey
+
+nba_model <- nba_model |>
+  mutate(set = case_when(season_start == 2026 ~ "score",       # 2026-27: no outcome yet
+                         !labeled             ~ "unused",      # left the league
+                         pkey %in% train_players ~ "train",
+                         TRUE ~ "test"))
+
+nba_model |> count(set)
+```
+
+## Stage 1: fair value (linear regression)
+
+Market signings only (year 1 of a contract, not rookie scale): what does the market pay for a stat line?
+
+```{r stage1}
+signings <- nba_model |>
+  filter(contract_year_num == 1, contract_type != "Rookie scale") |>
+  mutate(set = if_else(pkey %in% train_players, "train", "test"))
+
+fv_split <- make_splits(signings |> filter(set == "train"),
+                        signings |> filter(set == "test"))
+
+fv_rec <- recipe(log_aav ~ age_in_season + pos_group + g + mpg + availability_pct +
+                   pts_pg + trb_pg + ast_pg + stl_pg + blk_pg,
+                 data = training(fv_split)) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors()) |>
+  step_corr(all_numeric_predictors(), threshold = 0.9) |>
+  step_normalize(all_numeric_predictors())
+
+fv_wf <- workflow() |>
+  add_recipe(fv_rec) |>
+  add_model(linear_reg() |> set_engine("lm"))
+
+fv_kfolds <- group_vfold_cv(training(fv_split), group = pkey, v = 10, repeats = 3)
+
+fv_cv <- fit_resamples(fv_wf, resamples = fv_kfolds, metrics = metric_set(rmse, rsq),
+                       control = control_resamples(save_pred = TRUE))
+collect_metrics(fv_cv)
+
+## RMSE in $M (back-transformed)
+fv_last <- last_fit(fv_wf, fv_split, metrics = metric_set(rmse, rsq))
+fv_test <- collect_predictions(fv_last)
+tibble(model = c("Null (mean log AAV)", "Linear regression"),
+       test_rmse_musd = c(rmse_vec(exp(fv_test$log_aav), rep(exp(mean(training(fv_split)$log_aav)), nrow(fv_test))),
+                          rmse_vec(exp(fv_test$log_aav), exp(fv_test$.pred))) / 1e6)
+
+fv_fit <- extract_workflow(fv_last)
+fv_fit |> extract_fit_parsnip() |> tidy() |> arrange(desc(abs(estimate)))
+```
+
+The same model prices **last season** (`fv_gap`, a predictor) and **the season he actually played**
+(the outcome).
+
+```{r label}
+real_stats <- nba_model |>
+  select(-all_of(stats_cols)) |>
+  rename_with(~ str_remove(.x, "^real_"), starts_with("real_"))
+
+nba_model <- nba_model |>
+  mutate(fv_prior = predict(fv_fit, nba_model)$.pred,
+         fv_gap   = fv_prior - log_aav,                       # > 0: paid less than last year's worth
+         fv_real  = predict(fv_fit, real_stats)$.pred,
+         ## "Yes" is the SECOND level, so we use event_level = "second" throughout (Lecture 13)
+         bargain  = factor(if_else(labeled, if_else(fv_real > log_aav, "Yes", "No"), NA),
+                           levels = c("No", "Yes")))
+
+nba_model |> filter(labeled) |> count(contract_type, bargain) |>
+  pivot_wider(names_from = bargain, values_from = n)
+```
+
+## Stage 2: predicting a bargain season
+
+```{r stage2_setup}
+nba_labeled <- nba_model |> filter(set %in% c("train", "test"))
+
+nba_split <- make_splits(nba_labeled |> filter(set == "train"),
+                         nba_labeled |> filter(set == "test"))
+nba_train <- training(nba_split)
+nba_test  <- testing(nba_split)
+
+## Predictors known on opening night
+nba_rec <- recipe(bargain ~ log_aav + fv_gap + age_in_season + years_left + contract_type +
+                    availability_pct + injury_flag + mpg + pts_pg + trb_pg + ast_pg + stl_pg +
+                    blk_pg + vorp + xrapm_total + ows + ast_to_ratio,
+                  data = nba_train) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors()) |>
+  step_normalize(all_numeric_predictors()) |>
+  step_lincomb(all_numeric_predictors()) |>
+  step_corr(all_numeric_predictors())
+
+## Repeated 10-fold CV, grouped by player
+tidy_kfolds <- group_vfold_cv(nba_train, group = pkey, v = 10, repeats = 3)
+
+nba_metrics <- metric_set(roc_auc, brier_class, accuracy)
+ctrl_stack  <- control_grid(save_pred = TRUE, save_workflow = TRUE, event_level = "second")
+```
+
+### Candidate models
+
+```{r models}
+nba_log <- logistic_reg() |>
+  set_mode("classification") |>
+  set_engine("glm")
+
+nba_glmnet <- logistic_reg(penalty = tune(), mixture = tune()) |>
+  set_mode("classification") |>
+  set_engine("glmnet")
+
+nba_rf <- rand_forest(mtry = tune(), min_n = tune(), trees = 500) |>
+  set_mode("classification") |>
+  set_engine("ranger")
+
+nba_xgb <- boost_tree(trees = 500, tree_depth = tune(), learn_rate = tune(), min_n = tune()) |>
+  set_mode("classification") |>
+  set_engine("xgboost")
+
+## Bayesian logistic regression: Normal(0, 1) priors on the standardized coefficients
+nba_bayes <- logistic_reg() |>
+  set_mode("classification") |>
+  set_engine("stan",
+             prior = rstanarm::normal(0, 1),
+             prior_intercept = rstanarm::normal(0, 2.5),
+             chains = 4, iter = 1000, seed = 6341, refresh = 0)
+
+glmnet_grid <- grid_space_filling(extract_parameter_set_dials(nba_glmnet), size = 10, type = "max_entropy")
+rf_grid     <- grid_space_filling(extract_parameter_set_dials(nba_rf) |>
+                                    update(mtry = mtry(c(2, 15))), size = 8, type = "latin_hypercube")
+xgb_grid    <- grid_space_filling(extract_parameter_set_dials(nba_xgb), size = 10, type = "latin_hypercube")
+```
+
+```{r wf_set}
+nba_set <- workflow_set(
+  preproc = list(base = nba_rec),
+  models = list(log = nba_log, glmnet = nba_glmnet, rf = nba_rf, xgb = nba_xgb, bayes = nba_bayes)
+) |>
+  option_add(grid = glmnet_grid, id = "base_glmnet") |>
+  option_add(grid = rf_grid, id = "base_rf") |>
+  option_add(grid = xgb_grid, id = "base_xgb")
+
+tic()
+nba_set_res <- nba_set |>
+  workflow_map("tune_grid",
+               resamples = tidy_kfolds,
+               metrics = nba_metrics,
+               control = ctrl_stack,
+               seed = 6341,
+               verbose = TRUE)
+toc()
+
+cv_rank <- rank_results(nba_set_res, rank_metric = "roc_auc", select_best = TRUE) |>
+  select(wflow_id, .metric, mean, std_err) |>
+  pivot_wider(names_from = .metric, values_from = c(mean, std_err))
+cv_rank
+```
+
+### Stacked ensemble
+
+```{r stack}
+nba_stack <- stacks() |>
+  add_candidates(nba_set_res) |>
+  blend_predictions(metric = metric_set(roc_auc)) |>
+  fit_members()
+
+nba_stack
+autoplot(nba_stack, type = "weights") + theme_bw()
+```
+
+### Pretrained lasso (Lecture 15)
+
+Two contract groups whose pay is set differently: **homegrown** (rookie scale and extensions) and
+**open market** (veteran free agents and minimum deals). Pretrain one lasso on all of them, then
+fine-tune each group; `alphahat` says how far the groups need to move from the shared model.
+
+```{r ptlasso}
+nba_prep <- prep(nba_rec)
+
+pt_group <- function(ct) if_else(ct %in% c("Rookie scale", "Extension"), 1L, 2L)
+
+input_features      <- bake(nba_prep, new_data = nba_train) |> select(-bargain) |> as.matrix()
+input_features_test <- bake(nba_prep, new_data = nba_test)  |> select(-bargain) |> as.matrix()
+outcome      <- as.integer(nba_train$bargain == "Yes")
+outcome_test <- as.integer(nba_test$bargain == "Yes")
+
+## Folds stratified by group x outcome, so every fold has both outcomes in both groups
+folds_pt <- tibble(cell = interaction(pt_group(nba_train$contract_type), outcome)) |>
+  group_by(cell) |>
+  mutate(fold = sample(rep_len(1:5, n()))) |>
+  pull(fold)
+
+use_pt <- cv.ptLasso(x = input_features, y = outcome,
+                     groups = pt_group(nba_train$contract_type),
+                     family = "binomial", type.measure = "deviance", foldid = folds_pt)
+use_pt$alphahat
+
+preds_pt <- predict(use_pt, xtest = input_features_test,
+                    groupstest = pt_group(nba_test$contract_type), type = "response")
+pt_test_p <- as.numeric(preds_pt$yhatpre)
+```
+
+## Test set: every model scored once
+
+```{r performance}
+nba_auc <- function(truth, p) roc_auc_vec(truth, p, event_level = "second")
+
+best_wf <- function(id) {
+  wf <- extract_workflow(nba_set_res, id)
+  res <- extract_workflow_set_result(nba_set_res, id)
+  if (nrow(collect_metrics(res) |> distinct(.config)) > 1) wf <- finalize_workflow(wf, select_best(res, metric = "roc_auc"))
+  wf
+}
+
+final_fits <- map(set_names(nba_set_res$wflow_id), \(id) fit(best_wf(id), nba_train))
+
+test_probs <- map_dfc(final_fits, \(f) predict(f, nba_test, type = "prob")$.pred_Yes) |>
+  mutate(base_stack = predict(nba_stack, nba_test, type = "prob")$.pred_Yes,
+         base_ptlasso = pt_test_p,
+         null = mean(nba_train$bargain == "Yes"))
+
+test_tbl <- test_probs |>
+  mutate(bargain = nba_test$bargain) |>
+  pivot_longer(-bargain, names_to = "wflow_id", values_to = "p") |>
+  group_by(wflow_id) |>
+  summarise(test_auc = nba_auc(bargain, p),
+            test_brier = mean((p - (bargain == "Yes"))^2),
+            test_accuracy = mean((p >= 0.5) == (bargain == "Yes")))
+
+comparison <- test_tbl |>
+  left_join(cv_rank, by = "wflow_id") |>
+  arrange(desc(test_auc))
+comparison
+```
+
+**Which model drives the app?** Compare each model with the best cross-validated AUC, using one
+standard error as the yardstick for "within noise".
+
+```{r final_check}
+best_cv <- cv_rank |> slice_max(mean_roc_auc, n = 1)
+cv_rank |>
+  mutate(gap_to_best = best_cv$mean_roc_auc - mean_roc_auc,
+         within_1se = mean_roc_auc >= best_cv$mean_roc_auc - best_cv$std_err_roc_auc) |>
+  select(wflow_id, mean_roc_auc, std_err_roc_auc, gap_to_best, within_1se)
+```
+
+XGBoost has the best cross-validated AUC. The Bayesian logistic regression is about 0.02 lower, a little
+more than one standard error, and on the test set the two are within noise of each other. The app still
+uses the **Bayesian logistic regression**, because it is the only model that gives every player a
+credible interval and a price what-if, which is what a front office needs in a negotiation. This is a
+trade-off: a little cross-validated AUC for interpretable coefficients and uncertainty. The app shows the
+XGBoost and stacked-ensemble probabilities too.
+
+```{r bayes_diag}
+bayes_fit <- extract_fit_engine(final_fits$base_bayes)
+
+## Rhat near 1 and ESS ratios above 0.1 mean the chains converged (Lecture 25)
+tibble(parameter = names(rhat(bayes_fit)), rhat = rhat(bayes_fit),
+       neff_ratio = neff_ratio(bayes_fit)) |>
+  arrange(desc(rhat))
+
+## Posterior medians and 90% intervals (per 1 SD, log-odds of a bargain)
+bayes_draws <- as.matrix(bayes_fit)
+bayes_coefs <- tibble(term = colnames(bayes_draws),
+                      median = apply(bayes_draws, 2, median),
+                      lo90 = apply(bayes_draws, 2, quantile, 0.05),
+                      hi90 = apply(bayes_draws, 2, quantile, 0.95)) |>
+  filter(term != "(Intercept)") |>
+  arrange(desc(abs(median)))
+bayes_coefs
+```
+
+## 2026-27 predictions for the app
+
+```{r app_data}
+nba_score <- nba_model |> filter(set == "score")
+score_baked <- bake(extract_recipe(final_fits$base_bayes), new_data = nba_score) |> select(-bargain)
+
+## Posterior draws of P(bargain) for every 2026-27 contract
+score_draws <- posterior_epred(bayes_fit, newdata = score_baked)
+
+predictions <- nba_score |>
+  select(row_id, player, team, pos, contract_type, age = age_in_season, start, end, aav,
+         g, mpg, pts_pg, trb_pg, ast_pg, stl_pg, blk_pg, vorp, fv_prior) |>
+  mutate(fair_value = exp(fv_prior),
+         p_bayes    = colMeans(score_draws),
+         p_lo       = apply(score_draws, 2, quantile, 0.05),
+         p_hi       = apply(score_draws, 2, quantile, 0.95),
+         p_stack    = predict(nba_stack, nba_score, type = "prob")$.pred_Yes,
+         p_glmnet   = predict(final_fits$base_glmnet, nba_score, type = "prob")$.pred_Yes,
+         p_xgb      = predict(final_fits$base_xgb, nba_score, type = "prob")$.pred_Yes) |>
+  select(-fv_prior)
+
+## Price what-if: a new price moves log(AAV) up and fv_gap down by the same amount
+norm_sd <- tidy(extract_recipe(final_fits$base_bayes), number = 4) |>
+  filter(statistic == "sd", terms %in% c("log_aav", "fv_gap"))
+keep <- seq(1, nrow(bayes_draws), by = 4)
+
+app_data <- list(
+  predictions = predictions,
+  payroll = nba |> filter(season_start == 2026) |>
+    group_by(team) |> summarise(payroll = sum(aav), players = n(),
+                                top_player = player[which.max(aav)]),
+  comparison = comparison,
+  coefs = bayes_coefs,
+  whatif = list(eta = round(posterior_linpred(bayes_fit, newdata = score_baked)[keep, ], 4),
+                beta = round(bayes_draws[keep, c("log_aav", "fv_gap")], 4),
+                sd = setNames(norm_sd$value, norm_sd$terms),
+                row_id = nba_score$row_id),
+  meta = list(n_panel = nrow(panel), n_labeled = nrow(nba_labeled), n_test = nrow(nba_test),
+              bargain_rate = mean(nba_labeled$bargain == "Yes"), alphahat = use_pt$alphahat)
+)
+saveRDS(app_data, "app/app_data.rds")
+```
