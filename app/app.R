@@ -30,11 +30,6 @@ money <- function(x, d = 1) ifelse(is.na(x), "-", sprintf("$%.*fM", d, x / 1e6))
 pct <- function(x) sprintf("%.0f%%", 100 * x)
 pfont <- list(family = "Helvetica, Arial, sans-serif", color = "#111111")
 rgba <- function(hex, a) { v <- grDevices::col2rgb(hex); sprintf("rgba(%d,%d,%d,%.2f)", v[1, ], v[2, ], v[3, ], a) }
-circle_xy <- function(x, y, r, n = 36) {
-  t <- c(seq(0, 2 * pi, length.out = n), NA)
-  data.frame(x = as.vector(outer(cos(t), r) + rep(x, each = n + 1)),
-             y = as.vector(outer(sin(t), r) + rep(y, each = n + 1)))
-}
 
 MODEL_CHOICES <- c("Bayesian logistic (final)" = "p_bayes", "Stacked ensemble" = "p_stack",
                    "Elastic net logistic" = "p_lasso", "Logistic regression" = "p_logistic",
@@ -213,8 +208,18 @@ ui <- navbarPage(
     br(),
     fluidRow(
       column(6, h4("Test-set ROC curves"), plotlyOutput("lab_roc", height = "420px")),
-      column(6, h4("What drives P(bargain) (Bayesian logistic, 90% intervals)"),
-             plotlyOutput("lab_coefs", height = "420px")))
+      column(6, h4("What drives P(bargain) (Bayesian logistic, 95% HDI)"),
+             plotlyOutput("lab_coefs", height = "420px"))),
+    hr(),
+    h4("Bayesian checks"),
+    div(class = "note", textOutput("bayes_note", inline = TRUE)),
+    reactableOutput("bayes_table"),
+    br(),
+    fluidRow(
+      column(6, h4("Posterior predictive check: bargain rate by contract type"),
+             plotlyOutput("bayes_ppc", height = "360px")),
+      column(6, h4("Calibration on the test set"),
+             plotlyOutput("bayes_calib", height = "360px")))
   ))
 )
 
@@ -244,30 +249,25 @@ server <- function(input, output, session) {
   })
 
   output$bubbles <- renderPlotly({
+    ## Circles are drawn as layout shapes (one light object each), not as filled
+    ## polygon traces: much faster to build, which matters in the browser (shinylive)
     tm <- D$teams; b <- left_join(D$bubbles, P, by = c("row_id", "team")); s <- sel_team()
     outer <- max(sqrt(tm$tx^2 + tm$ty^2) + tm$R) + 1.2
-    p <- plot_ly(source = "bubbles") |>
-      add_trace(data = circle_xy(0, 0, outer, 200), x = ~x, y = ~y, type = "scatter", mode = "lines",
-                fill = "toself", fillcolor = "rgba(120,120,120,0.07)", line = list(color = "#555"),
-                hoverinfo = "skip", showlegend = FALSE)
-    for (i in seq_len(nrow(tm))) {
-      dim <- !is.null(s) && tm$team[i] != s
-      p <- add_trace(p, data = circle_xy(tm$tx[i], tm$ty[i], tm$R[i], 72), x = ~x, y = ~y,
-                     type = "scatter", mode = "lines", fill = "toself",
-                     fillcolor = rgba(tm$primary[i], if (dim) 0.25 else 0.9),
-                     line = list(color = tm$secondary[i], width = 2), hoverinfo = "skip", showlegend = FALSE)
-    }
-    p |>
-      add_trace(data = circle_xy(b$x, b$y, b$r, 24), x = ~x, y = ~y, type = "scatter", mode = "lines",
-                fill = "toself", fillcolor = "rgba(255,255,255,0.3)",
-                line = list(color = "rgba(255,255,255,0.8)", width = 0.7), hoverinfo = "skip", showlegend = FALSE) |>
-      add_trace(data = b, x = ~x, y = ~y, type = "scatter", mode = "markers", customdata = ~team,
-                marker = list(size = 8, opacity = 0), hoverinfo = "text", showlegend = FALSE,
-                text = ~paste0("<b>", player, "</b> (", team, ")<br>", contract_type, "<br>AAV ", money(aav, 2))) |>
+    circ <- function(x, y, r, fill, line, w) list(type = "circle", xref = "x", yref = "y", layer = "below",
+      x0 = x - r, x1 = x + r, y0 = y - r, y1 = y + r, fillcolor = fill, line = list(color = line, width = w))
+    dim <- if (is.null(s)) rep(FALSE, nrow(tm)) else tm$team != s
+    shapes <- c(list(circ(0, 0, outer, "rgba(120,120,120,0.07)", "#555555", 1)),
+                Map(circ, tm$tx, tm$ty, tm$R, rgba(tm$primary, ifelse(dim, 0.25, 0.9)), tm$secondary, 2),
+                Map(circ, b$x, b$y, b$r, "rgba(255,255,255,0.3)", "rgba(255,255,255,0.8)", 0.7))
+    plot_ly(b, x = ~x, y = ~y, type = "scatter", mode = "markers", source = "bubbles", customdata = ~team,
+            marker = list(size = 8, opacity = 0), hoverinfo = "text", showlegend = FALSE,
+            text = ~paste0("<b>", player, "</b> (", team, ")<br>", contract_type, "<br>AAV ", money(aav, 2))) |>
       add_trace(data = tm, x = ~tx, y = ~ty + R + 0.6, type = "scatter", mode = "text", text = ~team,
-                textfont = list(color = tm$primary, size = 11), hoverinfo = "skip", showlegend = FALSE) |>
-      layout(font = pfont, xaxis = list(visible = FALSE, scaleanchor = "y"), yaxis = list(visible = FALSE),
-             margin = list(l = 0, r = 0, t = 10, b = 0), hovermode = "closest") |>
+                textfont = list(color = tm$primary, size = 11), hoverinfo = "skip", showlegend = FALSE,
+                inherit = FALSE) |>
+      layout(font = pfont, shapes = shapes, hovermode = "closest", margin = list(l = 0, r = 0, t = 10, b = 0),
+             xaxis = list(visible = FALSE, range = c(-outer, outer), scaleanchor = "y"),
+             yaxis = list(visible = FALSE, range = c(-outer, outer))) |>
       config(displaylogo = FALSE) |> event_register("plotly_click")
   })
 
@@ -507,15 +507,70 @@ server <- function(input, output, session) {
   })
 
   output$lab_coefs <- renderPlotly({
-    d <- D$coefs |> arrange(median) |> mutate(term = factor(term, term))
-    col <- c("Raises P(bargain)" = "#EE6730", "Lowers P(bargain)" = "#0B0B0B", "Interval crosses 0" = "#AFAFAF")
+    d <- D$bayes$hdi |> arrange(median) |> mutate(term = factor(term, term),
+      direction = case_when(hdi_lo > 0 ~ "up", hdi_hi < 0 ~ "down", TRUE ~ "both"))
+    col <- c(up = "#EE6730", down = "#111111", both = "#AFAFAF")
     plot_ly(d, x = ~median, y = ~term, type = "scatter", mode = "markers",
             marker = list(size = 10, color = unname(col[d$direction])),
-            error_x = list(type = "data", symmetric = FALSE, array = ~hi90 - median,
-                           arrayminus = ~median - lo90, color = "#69615E"),
-            text = ~sprintf("%s<br>median %.2f (90%%: %.2f to %.2f)", term, median, lo90, hi90),
+            error_x = list(type = "data", symmetric = FALSE, array = ~hdi_hi - median,
+                           arrayminus = ~median - hdi_lo, color = "#69615E"),
+            text = ~sprintf("%s<br>median %.2f (95%% HDI %.2f to %.2f)<br>odds ratio %.2f (%.2f to %.2f)<br>P(direction) %.0f%%",
+                            term, median, hdi_lo, hdi_hi, odds_ratio, or_lo, or_hi, 100 * p_dir),
             hoverinfo = "text") |>
-      layout(font = pfont, xaxis = list(title = "log-odds per 1 SD"), yaxis = list(title = ""), margin = list(l = 190)) |>
+      layout(font = pfont, xaxis = list(title = "log-odds per 1 SD (orange/black: 95% HDI excludes 0)"),
+             yaxis = list(title = ""), margin = list(l = 190)) |>
+      config(displaylogo = FALSE)
+  })
+
+  output$bayes_note <- renderText({
+    bc <- D$bayes$compare
+    sprintf("Following the Bayesian lectures, the final model was refit with rstanarm's default prior, a Student-t
+             prior and a team random intercept. Predictions do not depend on the prior: test AUC stays between %.3f
+             and %.3f. PSIS-LOO prefers the Normal(0, 1) model, though no difference is more than about two standard
+             errors, and the wide priors leave some Pareto k values above 0.7. The prior does matter for single
+             coefficients: the fair-value gap and log(AAV) are correlated by construction, and Normal(0, 1) shrinkage
+             keeps how credit is split between them stable, the same idea as RAPM. The team effect is small (SD
+             about %.1f on the log-odds scale). All R-hat values are at most %.3f, every ESS ratio is at least %.2f,
+             and data simulated from the model reproduce the bargain rate within each contract type.",
+            min(bc$test_auc), max(bc$test_auc), D$bayes$team_sd[["median"]], D$bayes$rhat_max, D$bayes$neff_min)
+  })
+
+  output$bayes_table <- renderReactable({
+    d <- D$bayes$compare |> transmute(model, elpd_loo, elpd_diff, se_diff, max_pareto_k, test_auc, test_brier)
+    reactable(d, compact = TRUE, highlight = TRUE, pagination = FALSE,
+      rowStyle = function(i) if (grepl("final", d$model[i])) list(background = "#FDE3D3", fontWeight = "bold"),
+      defaultColDef = colDef(format = colFormat(digits = 3)),
+      columns = list(model = colDef(name = "Bayesian model", minWidth = 200),
+        elpd_loo = colDef(name = "ELPD (LOO)", format = colFormat(digits = 1)),
+        elpd_diff = colDef(name = "ELPD diff", format = colFormat(digits = 1)),
+        se_diff = colDef(name = "SE of diff", format = colFormat(digits = 1)),
+        max_pareto_k = colDef(name = "Max Pareto k", format = colFormat(digits = 2)),
+        test_auc = colDef(name = "Test AUC"), test_brier = colDef(name = "Test Brier")))
+  })
+
+  output$bayes_ppc <- renderPlotly({
+    d <- D$bayes$ppc |> mutate(group = factor(paste0(group, " (n=", n, ")"), rev(paste0(group, " (n=", n, ")"))))
+    plot_ly(d, y = ~group) |>
+      add_markers(x = ~sim_median, name = "Simulated (median, 95%)", marker = list(color = "#EE6730", size = 11),
+                  error_x = list(type = "data", symmetric = FALSE, array = ~sim_hi - sim_median,
+                                 arrayminus = ~sim_median - sim_lo, color = "#EE6730")) |>
+      add_markers(x = ~observed, name = "Observed", marker = list(color = "#111111", size = 11, symbol = "diamond")) |>
+      layout(font = pfont, xaxis = list(title = "Bargain rate (training seasons)", tickformat = ".0%", range = c(0, 1.05)),
+             yaxis = list(title = ""), legend = list(orientation = "h", y = -0.25), margin = list(l = 170)) |>
+      config(displaylogo = FALSE)
+  })
+
+  output$bayes_calib <- renderPlotly({
+    d <- D$bayes$calibration
+    plot_ly(d, x = ~predicted, y = ~observed, type = "scatter", mode = "markers+lines", name = "Test set",
+            marker = list(color = "#EE6730", size = ~pmax(8, sqrt(n) * 3)), line = list(color = "#EE6730"),
+            text = ~sprintf("%s: %d seasons<br>predicted %.0f%%, observed %.0f%%", bin, n, 100 * predicted, 100 * observed),
+            hoverinfo = "text") |>
+      add_lines(x = c(0, 1), y = c(0, 1), name = "Perfect calibration", line = list(color = "#AFAFAF", dash = "dot"),
+                inherit = FALSE) |>
+      layout(font = pfont, xaxis = list(title = "Predicted P(bargain)", tickformat = ".0%", range = c(0, 1)),
+             yaxis = list(title = "Observed bargain rate", tickformat = ".0%", range = c(0, 1)),
+             legend = list(orientation = "h", y = -0.25)) |>
       config(displaylogo = FALSE)
   })
 }

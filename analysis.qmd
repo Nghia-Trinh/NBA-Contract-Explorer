@@ -31,6 +31,7 @@ library(stacks)
 library(ptLasso)
 library(rstanarm)
 library(bayesplot)
+library(loo)
 library(tictoc)
 tidymodels_prefer()
 
@@ -402,6 +403,144 @@ bayes_coefs <- tibble(term = colnames(bayes_draws),
 bayes_coefs
 ```
 
+## Bayesian workflow (Lectures 18-25)
+
+The Bayesian logistic regression is the model the app runs on, so it gets the full workflow from the
+Bayesian lectures: check that the prior does not drive the answer, compare candidate models with PSIS-LOO,
+check convergence, check that data simulated from the model look like the real data, and summarize the
+posterior with HDIs and odds ratios.
+
+```{r bayes_helpers}
+## HDI from posterior draws (DBDA2E-utilities.R, as in Lectures 23-25)
+HDIofMCMC <- function(sampleVec, credMass = 0.95) {
+  sortedPts <- sort(sampleVec)
+  ciIdxInc <- ceiling(credMass * length(sortedPts))
+  nCIs <- length(sortedPts) - ciIdxInc
+  ciWidth <- sortedPts[(1:nCIs) + ciIdxInc] - sortedPts[1:nCIs]
+  c(sortedPts[which.min(ciWidth)], sortedPts[which.min(ciWidth) + ciIdxInc])
+}
+
+## The same standardized predictors the tidymodels workflow uses
+bayes_train <- bake(nba_prep, new_data = nba_train) |> mutate(team = nba_train$team)
+bayes_test  <- bake(nba_prep, new_data = nba_test)  |> mutate(team = nba_test$team)
+pred_names  <- setdiff(names(bayes_train), c("bargain", "team"))
+bayes_formula <- reformulate(pred_names, response = "bargain")
+```
+
+### Prior sensitivity
+
+The final model uses Normal(0, 1) priors on standardized coefficients: a coefficient bigger than about 2
+(a one-SD change multiplying the odds of a bargain by more than 7) is unlikely, which is the same
+shrinkage idea behind RAPM. Refit with rstanarm's default weakly informative prior and with the
+Student-t prior from Lecture 24, which allows a few large effects.
+
+```{r prior_sensitivity}
+fit_bayes <- function(prior, prior_intercept, formula = bayes_formula, glmer = FALSE) {
+  f <- if (glmer) stan_glmer else stan_glm
+  f(formula, data = bayes_train, family = binomial(link = "logit"),
+    prior = prior, prior_intercept = prior_intercept,
+    chains = 4, iter = 2000, seed = 6341, refresh = 0)
+}
+
+bayes_models <- list(
+  `Normal(0, 1) (final)`   = fit_bayes(normal(0, 1), normal(0, 2.5)),
+  `rstanarm default`       = fit_bayes(normal(0, 2.5, autoscale = TRUE), normal(0, 2.5, autoscale = TRUE)),
+  `Student-t(7, 0, 2.5)`   = fit_bayes(student_t(7, 0, 2.5), student_t(7, 0, 2.5)),
+  ## Hierarchical: a random intercept for team (Lecture 24). Do some front offices
+  ## sign bargains more often than the predictors explain?
+  `Random intercept: team` = fit_bayes(normal(0, 1), normal(0, 2.5),
+                                       formula = update(bayes_formula, . ~ . + (1 | team)), glmer = TRUE))
+
+## Key coefficients under each prior: medians and 95% HDIs barely move
+prior_table <- imap(bayes_models, \(m, nm) {
+  d <- as.matrix(m, pars = c("fv_gap", "age_in_season", "xrapm_total", "log_aav"))
+  tibble(model = nm, term = colnames(d), median = apply(d, 2, median),
+         hdi_lo = apply(d, 2, \(x) HDIofMCMC(x)[1]), hdi_hi = apply(d, 2, \(x) HDIofMCMC(x)[2]))
+}) |> list_rbind()
+prior_table
+```
+
+### Model comparison: PSIS-LOO and the test set
+
+```{r loo_compare}
+bayes_loos <- map(bayes_models, loo)
+loo_table <- loo_compare(bayes_loos)
+loo_table
+
+## Test AUC for each, using the posterior mean probability
+bayes_compare <- imap(bayes_models, \(m, nm) {
+  p <- colMeans(posterior_epred(m, newdata = bayes_test, allow.new.levels = TRUE))
+  tibble(model = nm, test_auc = nba_auc(nba_test$bargain, p),
+         test_brier = mean((p - (nba_test$bargain == "Yes"))^2))
+}) |> list_rbind() |>
+  left_join(as_tibble(loo_table, rownames = "model") |> select(model, elpd_diff, se_diff), by = "model") |>
+  left_join(tibble(model = names(bayes_loos),
+                   elpd_loo = map_dbl(bayes_loos, \(l) l$estimates["elpd_loo", "Estimate"]),
+                   max_pareto_k = map_dbl(bayes_loos, \(l) max(pareto_k_values(l)))), by = "model")
+bayes_compare
+
+## Team intercepts: how far do teams spread on the log-odds scale?
+team_sd <- as.matrix(bayes_models$`Random intercept: team`, regex_pars = "^Sigma")[, 1] |> sqrt()
+c(median = median(team_sd), HDIofMCMC(team_sd))
+```
+
+**What the comparison shows.**
+
+- **Predictions do not depend on the prior.** All four models score a test AUC of 0.88, and their Brier scores agree to two decimals.
+- **PSIS-LOO prefers the final Normal(0, 1) model.** Its ELPD is highest, although each difference is within about two standard errors.
+- **Some LOO estimates are unreliable.** The wider default and Student-t priors leave Pareto k values above 0.7.
+- **The prior does change how credit is split between correlated predictors.** `fv_gap` is fair value minus `log_aav`, so the two are correlated by construction. Under the wide priors, the fair-value gap's HDI stretches across 0 while `log_aav` absorbs the difference. The Normal(0, 1) prior shrinks both, which keeps the split stable. This is the same reason RAPM regularizes plus-minus, and it is the honest caveat when reading single coefficients.
+- **The team random intercept adds little.** Its SD is about 0.3 on the log-odds scale, with an HDI that reaches 0, and it does not improve prediction. Once last season's value and the contract terms are known, the team adds little information.
+
+The simplest model, the pooled Normal(0, 1) logistic regression, stays.
+
+### MCMC diagnostics and posterior predictive checks (final model)
+
+```{r ppc}
+## Convergence: R-hat below 1.01 and ESS ratios above 0.1 for every parameter
+tibble(parameter = names(rhat(bayes_fit)), rhat = rhat(bayes_fit), neff_ratio = neff_ratio(bayes_fit)) |>
+  filter(rhat > 1.01 | neff_ratio < 0.1)
+
+## posterior_predict() draws 0/1 outcomes (1 = "Yes", the second level)
+y_train <- as.integer(nba_train$bargain == "Yes")
+yrep <- posterior_predict(bayes_fit, draws = 500)
+
+## Overall bargain rate and the rate by contract type: observed vs. simulated
+ppc_by_type <- map_dfr(c("All", sort(unique(nba_train$contract_type))), \(g) {
+  keep <- if (g == "All") rep(TRUE, length(y_train)) else nba_train$contract_type == g
+  sim <- rowMeans(yrep[, keep, drop = FALSE])
+  tibble(group = g, n = sum(keep), observed = mean(y_train[keep]),
+         sim_median = median(sim), sim_lo = quantile(sim, 0.025), sim_hi = quantile(sim, 0.975))
+})
+ppc_by_type
+
+## Calibration on the test set: predicted vs. observed bargain rate in five bins
+p_test <- colMeans(posterior_epred(bayes_fit, newdata = bake(nba_prep, new_data = nba_test) |> select(-bargain)))
+calibration <- tibble(p = p_test, y = as.integer(nba_test$bargain == "Yes")) |>
+  mutate(bin = cut(p, breaks = c(0, 0.2, 0.4, 0.6, 0.8, 1), include.lowest = TRUE)) |>
+  group_by(bin) |> summarise(n = n(), predicted = mean(p), observed = mean(y), .groups = "drop")
+calibration
+```
+
+### Posterior summary: 95% HDIs, direction and odds ratios
+
+```{r posterior_summary}
+bayes_hdi <- tibble(term = setdiff(colnames(bayes_draws), "(Intercept)")) |>
+  mutate(median   = map_dbl(term, \(t) median(bayes_draws[, t])),
+         hdi_lo   = map_dbl(term, \(t) HDIofMCMC(bayes_draws[, t])[1]),
+         hdi_hi   = map_dbl(term, \(t) HDIofMCMC(bayes_draws[, t])[2]),
+         p_dir    = map_dbl(term, \(t) max(mean(bayes_draws[, t] > 0), mean(bayes_draws[, t] < 0))),
+         odds_ratio = exp(median), or_lo = exp(hdi_lo), or_hi = exp(hdi_hi)) |>
+  arrange(desc(abs(median)))
+bayes_hdi
+```
+
+**Reading it.** Only two predictors have a 95% HDI that excludes 0. A one-SD larger fair-value gap
+(a player already worth more than his pay last season) multiplies the odds of a bargain by about
+`r round(bayes_hdi$odds_ratio[bayes_hdi$term == "fv_gap"], 1)`, and a one-SD older player has lower odds. xRAPM leans
+positive. Everything else has posterior mass on both sides of 0. In the app, P(bargain) is the posterior
+mean of `posterior_epred()` (the probability); `posterior_predict()` would give simulated 0/1 outcomes.
+
 ## 2026-27 predictions for the app
 
 Everything the app shows is computed here, so the app itself only filters and plots.
@@ -564,6 +703,11 @@ app_data <- list(
                 beta = round(bayes_draws[keep, c("log_aav", "fv_gap")], 4),
                 sd = setNames(norm_sd$value, norm_sd$terms),
                 row_id = nba_score$row_id),
+  bayes = list(prior_table = prior_table, compare = bayes_compare, ppc = ppc_by_type,
+               calibration = calibration,
+               hdi = bayes_hdi |> mutate(term = coalesce(pretty_term[term], term)),
+               team_sd = c(median = median(team_sd), lo = HDIofMCMC(team_sd)[1], hi = HDIofMCMC(team_sd)[2]),
+               rhat_max = max(rhat(bayes_fit)), neff_min = min(neff_ratio(bayes_fit))),
   meta = list(n_panel = nrow(panel), n_labeled = nrow(nba_labeled), n_test = nrow(nba_test),
               n_score = nrow(nba_score), bargain_rate = mean(nba_labeled$bargain == "Yes"),
               stage1 = stage1_rmse, alpha = use_pt$alphahat)
