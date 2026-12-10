@@ -39,7 +39,7 @@ images/                       # app screenshots
 | Elastic net | 0.876 | 0.875 | 0.153 |
 | Stacked ensemble | – | 0.872 | 0.144 |
 | XGBoost | **0.888** | 0.868 | 0.149 |
-| Pretrained lasso (alpha = 0.5) | – | 0.863 | 0.158 |
+| Pretrained lasso (alpha = 0.5) | 0.855 | 0.863 | 0.158 |
 | Random forest | 0.878 | 0.863 | 0.149 |
 | Null | – | 0.500 | 0.243 |
 
