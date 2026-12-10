@@ -2,7 +2,13 @@
 
 STAT 6341 (Sports Analytics, SMU) final project by Nolan Trinh.
 
-A front office wants to spend its salary cap (AAV) on a roster that finishes top six in its conference. This project asks, **before a season starts**, how likely it is that each contract turns out to be a *bargain*, meaning the player produces more than he is paid.
+A decision tool for **GMs and team managers**: build a roster that finishes top six in its conference under the salary cap, and hedge the risk that comes with every contract. Before a season starts, it estimates how likely each contract is to be a *bargain* (the player produces more than he is paid), with a credible range. It also helps a GM hedge three risks:
+
+- **Player risk** (will this contract underdeliver?): P(bargain) with a 90% range.
+- **Price risk** (are we about to overpay?): a price what-if and the break-even salary.
+- **Rival risk** (who can outbid us?): every team's payroll and future commitments, plus a rival watch.
+
+The Lineup Builder adds a risk check for a five-man core: expected bargains, the chance of at least three, salary at risk and the riskiest contract.
 
 **Live app (GitHub Pages):** https://nghia-trinh.github.io/NBA-Contract-Explorer/  
 **Backup (Posit Connect Cloud):** https://01a2611a-5fd2-dd11-d76f-845756ae2f6d.share.connect.posit.cloud  
