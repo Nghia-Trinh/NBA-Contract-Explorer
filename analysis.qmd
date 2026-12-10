@@ -304,6 +304,34 @@ preds_pt <- predict(use_pt, xtest = input_features_test,
 pt_test_p <- as.numeric(preds_pt$yhatpre)
 ```
 
+To compare it fairly with the other models, score the pretrained lasso **by AUC on the same
+player-grouped folds** (`tidy_kfolds`, 10 folds x 3 repeats). In each fold the recipe is prepped on the
+analysis set only, `cv.ptLasso` picks alpha on that set, and the held-out players are scored.
+
+```{r ptlasso_cv}
+pt_fold_auc <- function(split) {
+  ana <- analysis(split); ass <- assessment(split)
+  prep_f <- prep(nba_rec, training = ana)
+  x_ana <- bake(prep_f, new_data = ana) |> select(-bargain) |> as.matrix()
+  x_ass <- bake(prep_f, new_data = ass) |> select(-bargain) |> as.matrix()
+  y_ana <- as.integer(ana$bargain == "Yes")
+  inner <- tibble(cell = interaction(pt_group(ana$contract_type), y_ana)) |>
+    group_by(cell) |> mutate(fold = sample(rep_len(1:5, n()))) |> pull(fold)
+  fit <- cv.ptLasso(x = x_ana, y = y_ana, groups = pt_group(ana$contract_type),
+                    family = "binomial", type.measure = "deviance", foldid = inner)
+  p <- as.numeric(predict(fit, xtest = x_ass, groupstest = pt_group(ass$contract_type),
+                          type = "response")$yhatpre)
+  nba_auc(ass$bargain, p)
+}
+
+## Own seed, so the random numbers used by later chunks are unchanged
+nba_auc <- function(truth, p) roc_auc_vec(truth, p, event_level = "second")
+pt_cv_auc <- withr::with_seed(6341, map_dbl(tidy_kfolds$splits, pt_fold_auc))
+pt_cv <- tibble(wflow_id = "base_ptlasso", mean_roc_auc = mean(pt_cv_auc),
+                std_err_roc_auc = sd(pt_cv_auc) / sqrt(length(pt_cv_auc)))
+pt_cv
+```
+
 ## Test set: every model scored once
 
 ```{r performance}
@@ -332,7 +360,7 @@ test_tbl <- test_probs |>
             test_accuracy = mean((p >= 0.5) == (bargain == "Yes")))
 
 comparison <- test_tbl |>
-  left_join(cv_rank, by = "wflow_id") |>
+  left_join(bind_rows(cv_rank, pt_cv), by = "wflow_id") |>
   arrange(desc(test_auc))
 comparison
 ```
