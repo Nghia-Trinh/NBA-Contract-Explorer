@@ -1,11 +1,13 @@
-# Publishes site/ to GitHub Pages. site/index.html opens the Shiny app, which
-# runs on Posit Connect Cloud (a real R server).
-name: Deploy site to GitHub Pages
+# Builds the Shiny app in app/ with shinylive (it then runs in the visitor's
+# browser, no R server needed) and publishes it to GitHub Pages:
+#   /                -> site/index.html, which opens the app
+#   /app/            -> the shinylive export of app/
+name: Deploy app to GitHub Pages
 
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths: ["app/**", "site/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -18,15 +20,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::shinylive
+            any::shiny
+            any::dplyr
+            any::plotly
+            any::reactable
+
+      - name: Export the app with shinylive
+        run: |
+          Rscript -e 'shinylive::export("app", "_site/app")'
+          cp site/index.html _site/index.html
+
+      # shinylive serves the app through a service worker. If the page loads
+      # without it (hard refresh, first visit), reload once so the app opens.
+      - name: Reload once if the service worker is not in control
+        run: |
+          python3 - <<'PY'
+          import re
+          fix = (
+              "<script>(function(){if(!('serviceWorker' in navigator))return;"
+              "var k='sw-reloaded';if(navigator.serviceWorker.controller){sessionStorage.removeItem(k);return;}"
+              "navigator.serviceWorker.ready.then(function(){setTimeout(function(){"
+              "if(!navigator.serviceWorker.controller&&!sessionStorage.getItem(k)){"
+              "sessionStorage.setItem(k,'1');location.reload();}},500);});})();</script>"
+          )
+          p = "_site/app/index.html"
+          html = open(p).read()
+          html = re.sub(r"(<head[^>]*>)", lambda m: m.group(1) + fix, html, count=1)
+          open(p, "w").write(html)
+          PY
+          grep -c "sw-reloaded" _site/app/index.html
+          ls _site _site/app | head -30
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
   deploy:
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
       - id: deployment
         uses: actions/deploy-pages@v5
