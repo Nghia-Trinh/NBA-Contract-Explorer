@@ -46,7 +46,14 @@ jobs:
                   print("app frame found:", fr is not None)
                   await fr.click("a[data-value='market']")
                   await pg.wait_for_timeout(45000)
-                  for oid in ["bubbles", "commit_heat", "team_table"]:
+                  for tab, ids in [("market", ["bubbles", "commit_heat"]), ("finder", ["bf_scatter", "wi_curve"]),
+                                   ("lab", ["lab_roc", "lab_coefs", "bayes_ppc", "bayes_calib"])]:
+                    await fr.click(f"a[data-value='{tab}']"); await pg.wait_for_timeout(20000)
+                    for oid in ids:
+                      info = await fr.evaluate(f"""() => {{ const e = document.getElementById('{oid}');
+                          return e ? 'svg=' + e.querySelectorAll('svg').length + ' err=' + (e.classList.contains('shiny-output-error')) : 'missing'; }}""")
+                      print("CHECK", oid, "=>", info)
+                  for oid in []:
                       info = await fr.evaluate(f"""() => {{ const e = document.getElementById('{oid}');
                           if (!e) return 'missing';
                           return 'class=' + e.className + ' | h=' + e.offsetHeight + ' | svg=' + e.querySelectorAll('svg').length +

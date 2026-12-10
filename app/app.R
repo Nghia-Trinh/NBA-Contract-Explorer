@@ -75,6 +75,11 @@ ui <- navbarPage(
             color:#FFFFFF; text-align:center; font-weight:700; line-height:26px; margin-right:8px; }
   "))),
 
+  # A hidden static plotly chart puts plotly.js in the page from the start. In the
+  # browser build (shinylive) the first chart a user opens otherwise tries to draw
+  # before plotly.js has loaded ("Plotly is not defined") and stays blank.
+  footer = div(style = "display:none;", plot_ly(x = 1, y = 1, type = "scatter", mode = "markers")),
+
   # ---- Home: the landing page -------------------------------------------------
   tabPanel("Home", value = "home", fluidPage(
     div(class = "hero",
