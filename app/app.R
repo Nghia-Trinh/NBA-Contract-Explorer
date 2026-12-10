@@ -82,6 +82,11 @@ ui <- navbarPage(
          different price."),
       p(style = "font-size:14px;color:#F7B38E;margin-bottom:0;",
         "Built for NBA front offices (GMs, owners, analytics staff), player agents and fans testing roster ideas.")),
+    div(class = "note",
+      strong("Performance note: "), "on GitHub Pages this app runs R inside your browser (webR), so the first visit
+      takes about 30-90 seconds to load, and charts, filters and the price what-if can respond more slowly than on a
+      server. Later visits are faster because the browser caches R. Desktop Chrome, Edge or Firefox works best.
+      The model numbers are the same either way: they are computed offline in analysis.qmd."),
     fluidRow(
       column(3, div(class = "stat", div(class = "num", format(D$meta$n_panel, big.mark = ",")),
                     div(class = "lbl", "contract-seasons, 2021-22 to 2026-27"))),
