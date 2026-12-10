@@ -28,6 +28,7 @@ final <- filter(D$comparison, final)
 click <- function(src) suppressWarnings(event_data("plotly_click", source = src))
 money <- function(x, d = 1) ifelse(is.na(x), "-", sprintf("$%.*fM", d, x / 1e6))
 pct <- function(x) sprintf("%.0f%%", 100 * x)
+pfont <- list(family = "Helvetica, Arial, sans-serif", color = "#111111")
 rgba <- function(hex, a) { v <- grDevices::col2rgb(hex); sprintf("rgba(%d,%d,%d,%.2f)", v[1, ], v[2, ], v[3, ], a) }
 circle_xy <- function(x, y, r, n = 36) {
   t <- c(seq(0, 2 * pi, length.out = n), NA)
@@ -53,23 +54,30 @@ whatif <- function(row_id, aav_now, aav_new) {
 ui <- navbarPage(
   title = "NBA Roster Planner", id = "nav", collapsible = TRUE,
   header = tags$head(tags$style(HTML("
-    body { font-family: 'Helvetica Neue', Arial, sans-serif; color:#1A1A1A; }
-    .navbar-default { background:#0B0B0B; border-color:#EE6730; border-width:0 0 3px 0; }
-    .navbar-default .navbar-brand, .navbar-default .navbar-nav > li > a { color:#fff !important; }
-    .navbar-default .navbar-nav > .active > a { background:#EE6730 !important; color:#fff !important; }
-    .navbar-default .navbar-nav > li:not(.active) > a:hover { color:#EE6730 !important; }
-    a { color:#C94E1C; } .btn-default { border-color:#EE6730; color:#0B0B0B; }
-    .btn-default:hover { background:#EE6730; color:#fff; border-color:#EE6730; }
+    body, button, input, select, textarea, .selectize-input, .selectize-dropdown, .ReactTable, .irs,
+    h1, h2, h3, h4, h5, h6, .navbar { font-family: Helvetica, 'Helvetica Neue', Arial, sans-serif !important; }
+    body { background:#FFFFFF; color:#111111; }
+    .navbar-default { background:#FFFFFF; border-color:#111111; border-width:0 0 3px 0; }
+    .navbar-default .navbar-brand { color:#111111 !important; font-weight:700; }
+    .navbar-default .navbar-nav > li > a { color:#111111 !important; }
+    .navbar-default .navbar-nav > .active > a { background:#EE6730 !important; color:#FFFFFF !important; }
+    .navbar-default .navbar-nav > li:not(.active) > a:hover { color:#EE6730 !important; background:#FFFFFF !important; }
+    a { color:#C94E1C; } .btn-default { border-color:#111111; color:#111111; background:#FFFFFF; }
+    .btn-default:hover { background:#EE6730; color:#FFFFFF; border-color:#EE6730; }
     .irs--shiny .irs-bar, .irs--shiny .irs-single, .irs--shiny .irs-from, .irs--shiny .irs-to { background:#EE6730; border-color:#EE6730; }
-    .hero { background:#0B0B0B; border-bottom:6px solid #EE6730; color:#fff; padding:30px 34px; border-radius:14px; margin:4px 0 20px; }
+    .well { background:#FFFFFF; border:1px solid #111111; box-shadow:none; }
+    .hero { background:#FFFFFF; color:#111111; border:2px solid #111111; border-left:12px solid #EE6730;
+            padding:28px 32px; border-radius:14px; margin:4px 0 20px; }
     .hero h1 { margin-top:0; font-weight:700; } .hero p { font-size:17px; max-width:920px; }
-    .stat { background:#0B0B0B; color:#fff; border-radius:12px; padding:14px; text-align:center; margin-bottom:14px; }
-    .stat .num { font-size:28px; font-weight:700; color:#EE6730; } .stat .lbl { font-size:13px; color:#ddd; }
-    .card { border:1px solid #F3C7AE; border-radius:12px; padding:16px 18px; margin-bottom:16px; background:#fff; }
+    .hero .who { font-size:14px; color:#C94E1C; margin-bottom:0; }
+    .stat { background:#FFFFFF; color:#111111; border:2px solid #111111; border-radius:12px; padding:14px;
+            text-align:center; margin-bottom:14px; }
+    .stat .num { font-size:28px; font-weight:700; color:#EE6730; } .stat .lbl { font-size:13px; color:#444; }
+    .card { border:1px solid #111111; border-radius:12px; padding:16px 18px; margin-bottom:16px; background:#FFFFFF; }
     .card h4 { margin-top:0; font-weight:700; }
-    .note { background:#FFF4EC; border-left:5px solid #EE6730; padding:10px 14px; margin:6px 0 14px; }
+    .note { background:#FFFFFF; border:1px solid #F3C7AE; border-left:5px solid #EE6730; padding:10px 14px; margin:6px 0 14px; }
     .step { display:inline-block; width:26px; height:26px; border-radius:13px; background:#EE6730;
-            color:#fff; text-align:center; font-weight:700; line-height:26px; margin-right:8px; }
+            color:#FFFFFF; text-align:center; font-weight:700; line-height:26px; margin-right:8px; }
   "))),
 
   # ---- Home: the landing page -------------------------------------------------
@@ -80,7 +88,7 @@ ui <- navbarPage(
         ", meaning the player produces more than he is paid? This app answers that for every 2026-27 NBA
          contract, with a range that shows how sure the model is, and lets you test what happens at a
          different price."),
-      p(style = "font-size:14px;color:#F7B38E;margin-bottom:0;",
+      p(class = "who",
         "Built for NBA front offices (GMs, owners, analytics staff), player agents and fans testing roster ideas.")),
     fluidRow(
       column(3, div(class = "stat", div(class = "num", format(D$meta$n_panel, big.mark = ",")),
@@ -258,7 +266,7 @@ server <- function(input, output, session) {
                 text = ~paste0("<b>", player, "</b> (", team, ")<br>", contract_type, "<br>AAV ", money(aav, 2))) |>
       add_trace(data = tm, x = ~tx, y = ~ty + R + 0.6, type = "scatter", mode = "text", text = ~team,
                 textfont = list(color = tm$primary, size = 11), hoverinfo = "skip", showlegend = FALSE) |>
-      layout(xaxis = list(visible = FALSE, scaleanchor = "y"), yaxis = list(visible = FALSE),
+      layout(font = pfont, xaxis = list(visible = FALSE, scaleanchor = "y"), yaxis = list(visible = FALSE),
              margin = list(l = 0, r = 0, t = 10, b = 0), hovermode = "closest") |>
       config(displaylogo = FALSE) |> event_register("plotly_click")
   })
@@ -296,7 +304,7 @@ server <- function(input, output, session) {
             text = ~paste0("<b>", team, " ", lab, "</b><br>", money(committed), " committed<br>",
                            n_players, " players"), hoverinfo = "text",
             colorbar = list(title = "$M")) |>
-      layout(xaxis = list(title = ""), yaxis = list(title = "")) |>
+      layout(font = pfont, xaxis = list(title = ""), yaxis = list(title = "")) |>
       config(displaylogo = FALSE)
   })
 
@@ -331,7 +339,7 @@ server <- function(input, output, session) {
                            "<br>Fair value of 2025-26 stats: ", money(fair_value_prior),
                            "<br>P(bargain): ", pct(p)),
             hoverinfo = "text") |>
-      layout(xaxis = list(title = "2026-27 AAV (log scale)", type = "log",
+      layout(font = pfont, xaxis = list(title = "2026-27 AAV (log scale)", type = "log",
                           tickvals = c(1, 2, 3, 5, 10, 20, 30, 50), ticktext = paste0("$", c(1, 2, 3, 5, 10, 20, 30, 50), "M")),
              yaxis = list(title = "P(bargain next season)", range = c(-0.02, 1.02), tickformat = ".0%"),
              shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = input$bf_cut,
@@ -392,7 +400,7 @@ server <- function(input, output, session) {
       add_markers(data = pts, x = ~aav, y = ~p, text = ~lab, name = ~lab,
                   marker = list(size = 13, color = c("#0B0B0B", "#EE6730"), line = list(color = "white", width = 2)),
                   hovertemplate = "%{text}: $%{x:.1f}M, %{y:.0%}<extra></extra>") |>
-      layout(xaxis = list(title = "AAV ($M)"), yaxis = list(title = "P(bargain)", range = c(0, 1), tickformat = ".0%"),
+      layout(font = pfont, xaxis = list(title = "AAV ($M)"), yaxis = list(title = "P(bargain)", range = c(0, 1), tickformat = ".0%"),
              legend = list(orientation = "h", y = -0.25)) |>
       config(displaylogo = FALSE)
   })
@@ -493,7 +501,7 @@ server <- function(input, output, session) {
             colors = c("#EE6730", "#0B0B0B", "#9A9A9A", "#F7B38E"), line = list(width = 2.5)) |>
       add_lines(x = c(0, 1), y = c(0, 1), color = I("#BBBBBB"), line = list(dash = "dot"),
                 showlegend = FALSE, inherit = FALSE) |>
-      layout(xaxis = list(title = "False positive rate"), yaxis = list(title = "True positive rate"),
+      layout(font = pfont, xaxis = list(title = "False positive rate"), yaxis = list(title = "True positive rate"),
              legend = list(orientation = "h", y = -0.2)) |>
       config(displaylogo = FALSE)
   })
@@ -507,7 +515,7 @@ server <- function(input, output, session) {
                            arrayminus = ~median - lo90, color = "#69615E"),
             text = ~sprintf("%s<br>median %.2f (90%%: %.2f to %.2f)", term, median, lo90, hi90),
             hoverinfo = "text") |>
-      layout(xaxis = list(title = "log-odds per 1 SD"), yaxis = list(title = ""), margin = list(l = 190)) |>
+      layout(font = pfont, xaxis = list(title = "log-odds per 1 SD"), yaxis = list(title = ""), margin = list(l = 190)) |>
       config(displaylogo = FALSE)
   })
 }
