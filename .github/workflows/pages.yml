@@ -40,6 +40,28 @@ jobs:
       - name: Export the app with shinylive
         run: Rscript -e 'shinylive::export("app", "_site")'
 
+      # shinylive serves the app through a service worker. A hard refresh
+      # (Cmd/Ctrl+Shift+R) or a first visit can load the page without it,
+      # and the app frame then shows GitHub's 404 page. Reload once, normally,
+      # so the service worker takes control and the app opens.
+      - name: Reload once if the service worker is not in control
+        run: |
+          python3 - <<'PY'
+          import re
+          fix = (
+              "<script>(function(){if(!('serviceWorker' in navigator))return;"
+              "var k='sw-reloaded';if(navigator.serviceWorker.controller){sessionStorage.removeItem(k);return;}"
+              "navigator.serviceWorker.ready.then(function(){setTimeout(function(){"
+              "if(!navigator.serviceWorker.controller&&!sessionStorage.getItem(k)){"
+              "sessionStorage.setItem(k,'1');location.reload();}},500);});})();</script>"
+          )
+          p = "_site/index.html"
+          html = open(p).read()
+          html = re.sub(r"(<head[^>]*>)", lambda m: m.group(1) + fix, html, count=1)
+          open(p, "w").write(html)
+          PY
+          grep -c "sw-reloaded" _site/index.html
+
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
