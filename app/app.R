@@ -84,12 +84,11 @@ ui <- navbarPage(
   tabPanel("Home", value = "home", fluidPage(
     div(class = "hero",
       h1("NBA Roster Planner"),
-      p("Before the season starts, how likely is it that a contract turns out to be a ", strong("bargain"),
-        ", meaning the player produces more than he is paid? This app answers that for every 2026-27 NBA
-         contract, with a range that shows how sure the model is, and lets you test what happens at a
-         different price."),
+      p("Build a roster, and hedge the risk. For every 2026-27 NBA contract, the app estimates the chance it is a ",
+        strong("bargain"), " next season (the player produces more than he is paid), shows how sure that estimate is,
+         prices a deal before you negotiate it, and shows what rival front offices can spend."),
       p(class = "who",
-        "Built for NBA front offices (GMs, owners, analytics staff), player agents and fans testing roster ideas.")),
+        "Built for general managers and team managers; agents can use the same numbers from the other side of the table.")),
     fluidRow(
       column(3, div(class = "stat", div(class = "num", format(D$meta$n_panel, big.mark = ",")),
                     div(class = "lbl", "contract-seasons, 2021-22 to 2026-27"))),
@@ -103,10 +102,18 @@ ui <- navbarPage(
       column(7,
         div(class = "card",
           h4("The project"),
-          p("A front office's goal is to spend its salary cap, measured in Average Annual Value (AAV), on a roster
-             that finishes top six in its conference. Every dollar spent on a player who underdelivers is a dollar
-             that cannot go elsewhere. So the useful question is not ", em("who is good"), " but ",
-            em("who will be worth more than his contract next season"), "."),
+          p("A GM's job is to spend the salary cap, measured in Average Annual Value (AAV), on a roster that finishes
+             top six in its conference. Every dollar spent on a player who underdelivers is a dollar that cannot go
+             elsewhere. So the useful question is not ", em("who is good"), " but ",
+            em("who will be worth more than his contract next season"), ", and how much risk comes with each answer."),
+          h4("Three risks it helps hedge"),
+          tags$ul(
+            tags$li(strong("Player risk: "), "will this contract underdeliver? Each deal has a P(bargain) and a 90% range;
+                    a wide range is a riskier bet."),
+            tags$li(strong("Price risk: "), "are we about to overpay? The price what-if shows the break-even salary before
+                    a negotiation."),
+            tags$li(strong("Rival risk: "), "who can outbid us? The Market tab shows every team's payroll and the cap it has
+                    already committed to future seasons.")),
           h4("How it works"),
           tags$ol(
             tags$li(strong("Data. "), "A panel of 1,086 contract-seasons (566 contracts, 547 players) from Spotrac
@@ -133,14 +140,14 @@ ui <- navbarPage(
       column(5,
         div(class = "card",
           h4("How to use the app"),
-          p(span(class = "step", "1"), strong("Market: "), "see each team's payroll and the money already
-            committed to future seasons."),
+          p(span(class = "step", "1"), strong("Market: "), "scout rivals: each team's payroll and how much cap
+            it has committed to future seasons, so you know who has room to outbid you."),
           actionButton("go_market", "Open the Market", class = "btn-sm"), br(), br(),
-          p(span(class = "step", "2"), strong("Bargain Finder: "), "filter by team, contract type and price; click
-            a player to test a different salary and see his break-even price."),
+          p(span(class = "step", "2"), strong("Bargain Finder: "), "find targets: filter by team, contract type and
+            price; click a player to test a salary and see his break-even price."),
           actionButton("go_finder", "Open the Bargain Finder", class = "btn-sm"), br(), br(),
-          p(span(class = "step", "3"), strong("Lineup Builder: "), "put any five players together and compare
-            their cost with their production."),
+          p(span(class = "step", "3"), strong("Lineup Builder: "), "build a five-man core and see its downside:
+            expected bargains, the chance of at least three, salary at risk and the riskiest contract."),
           actionButton("go_lineup", "Open the Lineup Builder", class = "btn-sm"), br(), br(),
           p(span(class = "step", "4"), strong("Model Lab: "), "check the evidence behind every number."),
           actionButton("go_lab", "Open the Model Lab", class = "btn-sm")),
@@ -196,8 +203,9 @@ ui <- navbarPage(
 
   # ---- Lineup Builder ------------------------------------------------------------
   tabPanel("Lineup Builder", value = "lineup", fluidPage(
-    div(class = "note", "Pick any five players under contract for 2026-27. Stats are 2025-26 regular-season
-        per-game numbers; P(bargain) is the final model's estimate for next season."),
+    div(class = "note", "Build a five-man core from players under contract for 2026-27 and check its risk before
+        committing. Stats are 2025-26 regular-season per-game numbers; P(bargain) is the final model's estimate for
+        next season."),
     fluidRow(lapply(1:5, function(i) column(2, selectizeInput(
       paste0("slot", i), paste("Slot", i), choices = c("", sort(scored$player)),
       selected = arrange(scored, desc(aav))$player[i])))),
@@ -248,9 +256,13 @@ server <- function(input, output, session) {
   output$market_note <- renderText({
     t <- arrange(D$teams, desc(payroll))
     top10 <- sum(sort(P$aav, decreasing = TRUE)[1:ceiling(nrow(P) / 10)]) / sum(P$aav)
+    room <- D$commitments |> filter(season == min(season) + 1) |> arrange(committed) |> slice_head(n = 3)
     sprintf("%s carry the biggest 2026-27 payroll (%s) and %s the smallest (%s). The top 10%% of contracts
-             take %.0f%% of all salary dollars. Click a team bubble to open its roster.",
-            t$team_name[1], money(t$payroll[1]), last(t$team_name), money(last(t$payroll)), 100 * top10)
+             take %.0f%% of all salary dollars. Rival watch: %s have the least already committed for %d-%02d
+             (%s), so they have the most room to bid against you next summer. Click a team bubble to open its roster.",
+            t$team_name[1], money(t$payroll[1]), last(t$team_name), money(last(t$payroll)), 100 * top10,
+            paste(room$team, collapse = ", "), room$season[1], (room$season[1] + 1) %% 100,
+            paste(money(room$committed), collapse = ", "))
   })
 
   output$bubbles <- renderPlotly({
@@ -456,14 +468,33 @@ server <- function(input, output, session) {
 
   output$lineup_summary <- renderUI({
     d <- lineup(); total <- sum(d$aav); pts <- sum(d$pts_pg, na.rm = TRUE)
-    div(class = "card",
-      h4("Lineup economics"),
-      p(strong("Total AAV: "), money(total, 2), " (", sprintf("%.1f%%", 100 * total / sum(P$aav)),
-        " of all 2026-27 salary)"),
-      p(strong("Combined points per game: "), sprintf("%.1f", pts), "; cost per point: ",
-        strong(if (pts > 0) money(total / pts, 2) else "-")),
-      p(strong("Expected bargains next season: "), sprintf("%.1f of %d", sum(d$p_bayes), nrow(d)),
-        " (sum of the players' P(bargain))"))
+    ## Number of bargains in the lineup (treating players as independent):
+    ## the Poisson-binomial distribution of the players' P(bargain)
+    dist <- 1
+    for (q in d$p_bayes) dist <- c(dist * (1 - q), 0) + c(0, dist * q)
+    k <- seq_along(dist) - 1
+    p_at_least <- function(m) sum(dist[k >= m])
+    low10 <- k[which(cumsum(dist) >= 0.10)[1]]
+    at_risk <- sum(d$aav * (1 - d$p_bayes))
+    risky <- d |> mutate(width = p_bayes_hi - p_bayes_lo) |> arrange(p_bayes, desc(width)) |> slice(1)
+    fluidRow(
+      column(6, div(class = "card",
+        h4("Lineup economics"),
+        p(strong("Total AAV: "), money(total, 2), " (", sprintf("%.1f%%", 100 * total / sum(P$aav)),
+          " of all 2026-27 salary)"),
+        p(strong("Combined points per game: "), sprintf("%.1f", pts), "; cost per point: ",
+          strong(if (pts > 0) money(total / pts, 2) else "-")))),
+      column(6, div(class = "card",
+        h4("Risk check"),
+        p(strong("Expected bargains next season: "), sprintf("%.1f of %d", sum(d$p_bayes), nrow(d))),
+        p(strong("Chance of at least 3 bargains: "), pct(p_at_least(min(3, nrow(d)))),
+          "; in a bad year (10th percentile) only ", strong(low10), " would be."),
+        p(strong("Salary at risk: "), money(at_risk, 1),
+          " (AAV weighted by each player's chance of not being a bargain)"),
+        p(strong("Riskiest contract: "), risky$player, sprintf(" (P(bargain) %s, 90%% range %s-%s)",
+          pct(risky$p_bayes), pct(risky$p_bayes_lo), pct(risky$p_bayes_hi))),
+        p(style = "font-size:12px;color:#555;", "Hedge by swapping the riskiest contract for a cheaper player with a
+          higher P(bargain), or by pricing him lower in the Bargain Finder's what-if."))))
   })
 
   # ---- Model Lab ------------------------------------------------------------------
