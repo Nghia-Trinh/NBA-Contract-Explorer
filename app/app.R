@@ -1,352 +1,507 @@
 # =============================================================================
-#  NBA Roster Planner (STAT 6341 final project)
-#  Reads one file, app_data.rds, written by the last chunk of analysis.qmd.
-#  Runs on Posit Connect Cloud, locally with shiny::runApp("app"), or in the
-#  browser on GitHub Pages through shinylive (see .github/workflows/pages.yml).
+#  NBA Roster Planner
+# -----------------------------------------------------------------------------
+#  Reads ONE file, app_data.rds, written by the app_data chunk of analysis.qmd.
+#  The app fits nothing and scrapes nothing; it needs only shiny, dplyr,
+#  plotly and reactable, so it also runs in the browser (shinylive) on
+#  GitHub Pages.
+#
+#  Tabs (each answers a different question, no repeats):
+#    Home            what the project is and how to use the app
+#    Market          where the money is now and where it is committed
+#    Bargain Finder  which 2026-27 contracts are likely bargains; price what-if
+#    Lineup Builder  what five players cost against what they produce
+#    Model Lab       why the numbers can be trusted
 # =============================================================================
 library(shiny)
 library(dplyr)
 library(plotly)
 library(reactable)
 
-D    <- readRDS("app_data.rds")
-pred <- D$predictions
+D <- readRDS("app_data.rds")
+P <- D$players
+team_pal <- setNames(D$team_colors$primary, D$team_colors$team)
+scored <- filter(P, !is.na(p_bayes))
+final <- filter(D$comparison, final)
 
-`%||%` <- function(a, b) if (is.null(a)) b else a
-money  <- function(x, d = 1) sprintf("$%.*fM", d, x / 1e6)
-pct    <- function(x) sprintf("%.0f%%", 100 * x)
+`%||%` <- function(a, b) if (is.null(a)) b else a   # base R only has it from 4.4
+click <- function(src) suppressWarnings(event_data("plotly_click", source = src))
+money <- function(x, d = 1) ifelse(is.na(x), "-", sprintf("$%.*fM", d, x / 1e6))
+pct <- function(x) sprintf("%.0f%%", 100 * x)
+rgba <- function(hex, a) { v <- grDevices::col2rgb(hex); sprintf("rgba(%d,%d,%d,%.2f)", v[1, ], v[2, ], v[3, ], a) }
+circle_xy <- function(x, y, r, n = 36) {
+  t <- c(seq(0, 2 * pi, length.out = n), NA)
+  data.frame(x = as.vector(outer(cos(t), r) + rep(x, each = n + 1)),
+             y = as.vector(outer(sin(t), r) + rep(y, each = n + 1)))
+}
 
-team_pal <- c(ATL = "#E03A3E", BOS = "#007A33", BKN = "#000000", CHA = "#1D1160", CHI = "#CE1141",
-              CLE = "#860038", DAL = "#00538C", DEN = "#0E2240", DET = "#C8102E", GSW = "#1D428A",
-              HOU = "#CE1141", IND = "#002D62", LAC = "#C8102E", LAL = "#552583", MEM = "#5D76A9",
-              MIA = "#98002E", MIL = "#00471B", MIN = "#0C2340", NOP = "#0C2340", NYK = "#006BB6",
-              OKC = "#007AC1", ORL = "#0077C0", PHI = "#006BB6", PHX = "#1D1160", POR = "#E03A3E",
-              SAC = "#5A2D81", SAS = "#8A8D8F", TOR = "#CE1141", UTA = "#002B5C", WAS = "#002B5C")
-pred$color <- unname(team_pal[pred$team])
-pred$color[is.na(pred$color)] <- "#888888"
+MODEL_CHOICES <- c("Bayesian logistic (final)" = "p_bayes", "Stacked ensemble" = "p_stack",
+                   "Elastic net logistic" = "p_lasso", "Logistic regression" = "p_logistic",
+                   "Pretrained lasso" = "p_ptlasso", "Random forest" = "p_rf", "XGBoost" = "p_xgb")
+TYPES <- c("Veteran FA", "Extension", "Rookie scale", "Minimum")
+usd <- colFormat(prefix = "$", separators = TRUE, digits = 0)
 
-model_names <- c(base_bayes = "Bayesian logistic (final)", base_stack = "Stacked ensemble",
-                 base_glmnet = "Elastic net logistic", base_log = "Logistic regression",
-                 base_xgb = "XGBoost", base_rf = "Random forest",
-                 base_ptlasso = "Pretrained lasso", null = "Null (bargain rate)")
-final <- filter(D$comparison, wflow_id == "base_bayes")
-
-# P(bargain) at a new price for every posterior draw: log(AAV) goes up and the
-# fair-value gap goes down by the same amount
+# P(bargain) at a new price, for every posterior draw (Bayesian logistic):
+# a price change moves log(AAV) up and the fair-value gap down by the same amount
 whatif <- function(row_id, aav_now, aav_new) {
-  w <- D$whatif
-  j <- match(row_id, w$row_id)
-  d <- log(aav_new) - log(aav_now)
+  w <- D$whatif; j <- match(row_id, w$row_id); d <- log(aav_new) - log(aav_now)
   plogis(w$eta[, j] + w$beta[, "log_aav"] * d / w$sd[["log_aav"]] -
            w$beta[, "fv_gap"] * d / w$sd[["fv_gap"]])
 }
 
-card <- function(...) div(style = "border:1px solid #E3DFD6;border-radius:12px;padding:16px;margin-bottom:16px;", ...)
-note <- function(...) div(style = "background:#F4F2EE;border-left:5px solid #F0B03B;padding:10px 14px;margin:6px 0 14px;", ...)
-
 # =============================================================================
 ui <- navbarPage(
-  "NBA Roster Planner", id = "nav",
-  header = tags$style(HTML("
-    .navbar-default { background:#353535; border-color:#353535; }
+  title = "NBA Roster Planner", id = "nav", collapsible = TRUE,
+  header = tags$head(tags$style(HTML("
+    body { font-family: 'Helvetica Neue', Arial, sans-serif; color:#1A1A1A; }
+    .navbar-default { background:#0B0B0B; border-color:#EE6730; border-width:0 0 3px 0; }
     .navbar-default .navbar-brand, .navbar-default .navbar-nav > li > a { color:#fff !important; }
-    .navbar-default .navbar-nav > .active > a { background:#F0B03B !important; color:#353535 !important; }")),
+    .navbar-default .navbar-nav > .active > a { background:#EE6730 !important; color:#fff !important; }
+    .navbar-default .navbar-nav > li:not(.active) > a:hover { color:#EE6730 !important; }
+    a { color:#C94E1C; } .btn-default { border-color:#EE6730; color:#0B0B0B; }
+    .btn-default:hover { background:#EE6730; color:#fff; border-color:#EE6730; }
+    .irs--shiny .irs-bar, .irs--shiny .irs-single, .irs--shiny .irs-from, .irs--shiny .irs-to { background:#EE6730; border-color:#EE6730; }
+    .hero { background:#0B0B0B; border-bottom:6px solid #EE6730; color:#fff; padding:30px 34px; border-radius:14px; margin:4px 0 20px; }
+    .hero h1 { margin-top:0; font-weight:700; } .hero p { font-size:17px; max-width:920px; }
+    .stat { background:#0B0B0B; color:#fff; border-radius:12px; padding:14px; text-align:center; margin-bottom:14px; }
+    .stat .num { font-size:28px; font-weight:700; color:#EE6730; } .stat .lbl { font-size:13px; color:#ddd; }
+    .card { border:1px solid #F3C7AE; border-radius:12px; padding:16px 18px; margin-bottom:16px; background:#fff; }
+    .card h4 { margin-top:0; font-weight:700; }
+    .note { background:#FFF4EC; border-left:5px solid #EE6730; padding:10px 14px; margin:6px 0 14px; }
+    .step { display:inline-block; width:26px; height:26px; border-radius:13px; background:#EE6730;
+            color:#fff; text-align:center; font-weight:700; line-height:26px; margin-right:8px; }
+  "))),
 
-  # ---- Home ------------------------------------------------------------------
-  tabPanel("Home", fluidPage(
-    div(style = "background:#353535;color:#fff;padding:28px 32px;border-radius:14px;margin-bottom:18px;",
-      h1("NBA Roster Planner", style = "margin-top:0;"),
-      p(style = "font-size:17px;max-width:900px;",
-        "Before the season starts, how likely is it that a contract turns out to be a ", strong("bargain"),
-        ", meaning the player produces more than he is paid? This app answers that for every 2026-27
-         NBA contract, shows how sure the model is, and lets you test a different price."),
-      p(style = "color:#E3DFD6;margin-bottom:0;",
-        "For NBA front offices (GMs, owners, analytics staff), player agents and fans.")),
+  # ---- Home: the landing page -------------------------------------------------
+  tabPanel("Home", value = "home", fluidPage(
+    div(class = "hero",
+      h1("NBA Roster Planner"),
+      p("Before the season starts, how likely is it that a contract turns out to be a ", strong("bargain"),
+        ", meaning the player produces more than he is paid? This app answers that for every 2026-27 NBA
+         contract, with a range that shows how sure the model is, and lets you test what happens at a
+         different price."),
+      p(style = "font-size:14px;color:#F7B38E;margin-bottom:0;",
+        "Built for NBA front offices (GMs, owners, analytics staff), player agents and fans testing roster ideas.")),
     fluidRow(
-      column(7, card(
-        h4("The project"),
-        p("A front office wants to spend its salary cap, measured in Average Annual Value (AAV), on a roster
-           that finishes top six in its conference. The useful question is not ", em("who is good"), " but ",
-          em("who will be worth more than his contract next season"), "."),
-        h4("How it works"),
-        tags$ol(
-          tags$li(strong("Data: "), format(D$meta$n_panel, big.mark = ","), " contract-seasons, 2021-22 to
-                  2026-27, from Spotrac, Basketball-Reference, xRAPM.com and NBA.com."),
-          tags$li(strong("Stage 1, fair value: "), "a linear regression of log(AAV) on the stats players had
-                  when they signed learns what the market pays for production."),
-          tags$li(strong("The outcome: "), "a season is a bargain when the fair value of what the player
-                  actually produced is above his AAV (", pct(D$meta$bargain_rate), " of ",
-                  D$meta$n_labeled, " past seasons)."),
-          tags$li(strong("Stage 2, prediction: "), "logistic regression, elastic net, random forest, XGBoost,
-                  a stacked ensemble, the pretrained lasso and a Bayesian logistic regression predict that
-                  outcome from what is known on opening night."),
-          tags$li(strong("Validation: "), "a 75/25 split by player and 10-fold cross-validation grouped by
-                  player, so the test set only holds players the models never saw.")),
-        h4("What we found"),
-        p("Every model beats the baseline by a wide margin, and their test AUCs are within noise of each other.
-           The app uses the Bayesian logistic regression (test AUC ", strong(sprintf("%.2f", final$test_auc)),
-          "; 0.50 is a coin flip) because it gives every player a credible interval. The strongest signal is a player already worth more than his pay last
-           season; older players and heavy minutes push the other way."))),
-      column(5,
-        card(h4("How to use the app"),
+      column(3, div(class = "stat", div(class = "num", format(D$meta$n_panel, big.mark = ",")),
+                    div(class = "lbl", "contract-seasons, 2021-22 to 2026-27"))),
+      column(3, div(class = "stat", div(class = "num", D$meta$n_labeled),
+                    div(class = "lbl", "past seasons with a known outcome"))),
+      column(3, div(class = "stat", div(class = "num", sprintf("%.2f", final$test_auc)),
+                    div(class = "lbl", "test AUC of the final model (coin flip = 0.50)"))),
+      column(3, div(class = "stat", div(class = "num", D$meta$n_score),
+                    div(class = "lbl", "2026-27 contracts scored")))),
+    fluidRow(
+      column(7,
+        div(class = "card",
+          h4("The project"),
+          p("A front office's goal is to spend its salary cap, measured in Average Annual Value (AAV), on a roster
+             that finishes top six in its conference. Every dollar spent on a player who underdelivers is a dollar
+             that cannot go elsewhere. So the useful question is not ", em("who is good"), " but ",
+            em("who will be worth more than his contract next season"), "."),
+          h4("How it works"),
           tags$ol(
-            tags$li(strong("Market: "), "each team's 2026-27 payroll."),
-            tags$li(strong("Bargain Finder: "), "filter contracts, then click one to test a different price
-                    and find its break-even salary."),
-            tags$li(strong("Lineup Builder: "), "five players' cost against their production."),
-            tags$li(strong("Model Lab: "), "the evidence behind the numbers."))),
-        card(h4("Limits"),
+            tags$li(strong("Data. "), "A panel of 1,086 contract-seasons (566 contracts, 547 players) from Spotrac
+                    contracts and Basketball-Reference, xRAPM.com and NBA.com stats. Each row holds the player's
+                    stats from the season before."),
+            tags$li(strong("Stage 1: fair value. "), "A linear regression of log(AAV) on the stats players had
+                    when they signed learns what the market pays for production. It is off by about ", sprintf("$%.1fM", D$meta$stage1$test_rmse_musd[2]),
+                    " per contract on the test set, against ", sprintf("$%.1fM", D$meta$stage1$test_rmse_musd[1]),
+                    " for a naive guess."),
+            tags$li(strong("The outcome. "), "A season counts as a bargain when the fair value of what the player
+                    actually produced that season is above his AAV. In ", D$meta$n_labeled, " past seasons, ", sprintf("%.0f%%", 100 * D$meta$bargain_rate),
+                    " were bargains."),
+            tags$li(strong("Stage 2: prediction. "), "Classifiers predict that outcome from what is known on
+                    opening night: last season's stats, availability, age and the contract terms."),
+            tags$li(strong("Models compared. "), "A baseline, logistic regression, elastic net, random forest, XGBoost,
+                    a pretrained lasso, a stacked ensemble and a Bayesian logistic regression, all on the same
+                    player-grouped cross-validation and a test set of players the models never saw.")),
+          h4("What we found"),
+          p("Every model beats the baseline by a wide margin, and their test-set ranges overlap. XGBoost has the best
+             cross-validated AUC; the Bayesian logistic regression has the best test AUC and is the model the app
+             uses, because it is the only one that gives each player a credible range and a price what-if. The
+             strongest signal is a player who was already worth more than his pay last season; older players
+             are less likely to stay bargains."))),
+      column(5,
+        div(class = "card",
+          h4("How to use the app"),
+          p(span(class = "step", "1"), strong("Market: "), "see each team's payroll and the money already
+            committed to future seasons."),
+          actionButton("go_market", "Open the Market", class = "btn-sm"), br(), br(),
+          p(span(class = "step", "2"), strong("Bargain Finder: "), "filter by team, contract type and price; click
+            a player to test a different salary and see his break-even price."),
+          actionButton("go_finder", "Open the Bargain Finder", class = "btn-sm"), br(), br(),
+          p(span(class = "step", "3"), strong("Lineup Builder: "), "put any five players together and compare
+            their cost with their production."),
+          actionButton("go_lineup", "Open the Lineup Builder", class = "btn-sm"), br(), br(),
+          p(span(class = "step", "4"), strong("Model Lab: "), "check the evidence behind every number."),
+          actionButton("go_lab", "Open the Model Lab", class = "btn-sm")),
+        div(class = "card",
+          h4("Limits to keep in mind"),
           tags$ul(
             tags$li("\"Bargain\" means value at market prices, not wins."),
-            tags$li(paste0("The test set is ", D$meta$n_test, " seasons, so small model differences are noise.")),
+            tags$li(paste("The test set is", D$meta$n_test, "seasons, so small differences between models are noise.")),
             tags$li("Rookie-scale and minimum deals are almost always bargains; the model matters most for
-                     veteran and extension deals."))),
-        p(a("Code, data and slides on GitHub", href = "https://github.com/Nghia-Trinh/NBA-Contract-Explorer",
-            target = "_blank"))))
+                     veteran and extension deals."),
+            tags$li("Use it to start a conversation with scouts and film, not to end it."))),
+        p(style = "color:#69615E;font-size:13px;",
+          "Code, data and slides: ",
+          a("github.com/Nghia-Trinh/NBA-Contract-Explorer",
+            href = "https://github.com/Nghia-Trinh/NBA-Contract-Explorer", target = "_blank"))))
   )),
 
-  # ---- Market ----------------------------------------------------------------
-  tabPanel("Market", fluidPage(
-    note(textOutput("market_note", inline = TRUE)),
-    plotlyOutput("payroll_plot", height = "640px")
+  # ---- Market -----------------------------------------------------------------
+  tabPanel("Market", value = "market", fluidPage(
+    div(class = "note", textOutput("market_note", inline = TRUE)),
+    fluidRow(
+      column(7, plotlyOutput("bubbles", height = "640px")),
+      column(5, h4(textOutput("team_title")),
+             actionButton("all_teams", "Show all teams", class = "btn-sm"), br(), br(),
+             reactableOutput("team_table"))),
+    h4("Cap already committed to future seasons ($M, signed contracts and extensions)"),
+    plotlyOutput("commit_heat", height = "620px")
   )),
 
   # ---- Bargain Finder -----------------------------------------------------------
-  tabPanel("Bargain Finder", sidebarLayout(
+  tabPanel("Bargain Finder", value = "finder", sidebarLayout(
     sidebarPanel(width = 3,
-      selectInput("model", "Model", c("Bayesian logistic (final)" = "p_bayes", "Stacked ensemble" = "p_stack",
-                                      "Elastic net logistic" = "p_glmnet", "XGBoost" = "p_xgb")),
-      checkboxGroupInput("types", "Contract type", c("Veteran FA", "Extension", "Rookie scale", "Minimum"),
-                         selected = c("Veteran FA", "Extension")),
-      selectizeInput("teams", "Teams (blank = all)", sort(unique(pred$team)), multiple = TRUE),
-      sliderInput("aav", "AAV range ($M)", 0, 65, c(0, 65)),
-      sliderInput("cut", "Call it a bargain at P(bargain) of at least", 0.3, 0.9, 0.5, step = 0.05)),
+      selectInput("bf_model", "Model", MODEL_CHOICES),
+      checkboxGroupInput("bf_types", "Contract type", TYPES, selected = c("Veteran FA", "Extension")),
+      selectizeInput("bf_teams", "Teams (blank = all)", sort(unique(scored$team)), multiple = TRUE),
+      sliderInput("bf_aav", "AAV range ($M)", 0, 65, c(0, 65), step = 1),
+      sliderInput("bf_cut", "Call it a bargain at P(bargain) of at least", 0.3, 0.9, 0.5, step = 0.05),
+      helpText("Rookie-scale and minimum deals are almost always bargains, so the default shows the deals
+                a front office actually negotiates.")),
     mainPanel(width = 9,
-      note(textOutput("bf_note", inline = TRUE)),
-      plotlyOutput("bf_plot", height = "420px"),
+      div(class = "note", textOutput("bf_note", inline = TRUE)),
+      plotlyOutput("bf_scatter", height = "440px"),
       br(),
       reactableOutput("bf_table"),
       hr(),
       h4("Price what-if (Bayesian logistic)"),
       fluidRow(
-        column(4, selectizeInput("player", "Player (or click a dot or a row)", choices = NULL),
-               sliderInput("new_aav", "Negotiated AAV ($M)", 1, 70, 20, step = 0.5),
+        column(4, selectizeInput("wi_player", "Player (or click a dot or a row)", choices = NULL),
+               sliderInput("wi_aav", "Negotiated AAV ($M)", 1, 70, 20, step = 0.5),
                uiOutput("wi_text")),
-        column(8, plotlyOutput("wi_plot", height = "330px"))))
+        column(8, plotlyOutput("wi_curve", height = "340px"))))
   )),
 
-  # ---- Lineup Builder ---------------------------------------------------------------
-  tabPanel("Lineup Builder", fluidPage(
-    note("Pick any five players under contract for 2026-27. Stats are 2025-26 regular-season per-game numbers."),
+  # ---- Lineup Builder ------------------------------------------------------------
+  tabPanel("Lineup Builder", value = "lineup", fluidPage(
+    div(class = "note", "Pick any five players under contract for 2026-27. Stats are 2025-26 regular-season
+        per-game numbers; P(bargain) is the final model's estimate for next season."),
     fluidRow(lapply(1:5, function(i) column(2, selectizeInput(
-      paste0("slot", i), paste("Slot", i), choices = c("", sort(pred$player)),
-      selected = arrange(pred, desc(aav))$player[i])))),
+      paste0("slot", i), paste("Slot", i), choices = c("", sort(scored$player)),
+      selected = arrange(scored, desc(aav))$player[i])))),
     reactableOutput("lineup_table"),
     br(),
-    uiOutput("lineup_text")
+    uiOutput("lineup_summary")
   )),
 
-  # ---- Model Lab ----------------------------------------------------------------
-  tabPanel("Model Lab", fluidPage(
-    note(textOutput("lab_note", inline = TRUE)),
+  # ---- Model Lab -----------------------------------------------------------------
+  tabPanel("Model Lab", value = "lab", fluidPage(
+    div(class = "note", textOutput("lab_note", inline = TRUE)),
     reactableOutput("lab_table"),
     br(),
-    h4("What drives P(bargain): Bayesian logistic coefficients, 90% intervals"),
-    plotlyOutput("coef_plot", height = "460px")
+    fluidRow(
+      column(6, h4("Test-set ROC curves"), plotlyOutput("lab_roc", height = "420px")),
+      column(6, h4("What drives P(bargain) (Bayesian logistic, 90% intervals)"),
+             plotlyOutput("lab_coefs", height = "420px")))
   ))
 )
 
 # =============================================================================
 server <- function(input, output, session) {
 
-  # ---- Market ------------------------------------------------------------------
+  observeEvent(input$go_market, updateNavbarPage(session, "nav", "market"))
+  observeEvent(input$go_finder, updateNavbarPage(session, "nav", "finder"))
+  observeEvent(input$go_lineup, updateNavbarPage(session, "nav", "lineup"))
+  observeEvent(input$go_lab,    updateNavbarPage(session, "nav", "lab"))
+
+  # ---- Market ----------------------------------------------------------------
+  sel_team <- reactiveVal(NULL)
+  observeEvent(click("bubbles"), {
+    cd <- click("bubbles")$customdata
+    if (!is.null(cd)) sel_team(as.character(cd[[1]]))
+  })
+  observeEvent(input$all_teams, sel_team(NULL))
+  observeEvent(input$team_pick, sel_team(input$team_pick))
+
   output$market_note <- renderText({
-    p <- arrange(D$payroll, desc(payroll))
-    sprintf("%s carry the biggest 2026-27 payroll (%s) and %s the smallest (%s).",
-            p$team[1], money(p$payroll[1]), p$team[nrow(p)], money(p$payroll[nrow(p)]))
+    t <- arrange(D$teams, desc(payroll))
+    top10 <- sum(sort(P$aav, decreasing = TRUE)[1:ceiling(nrow(P) / 10)]) / sum(P$aav)
+    sprintf("%s carry the biggest 2026-27 payroll (%s) and %s the smallest (%s). The top 10%% of contracts
+             take %.0f%% of all salary dollars. Click a team bubble to open its roster.",
+            t$team_name[1], money(t$payroll[1]), last(t$team_name), money(last(t$payroll)), 100 * top10)
   })
 
-  output$payroll_plot <- renderPlotly({
-    p <- arrange(D$payroll, payroll)
-    plot_ly(p, x = ~payroll / 1e6, y = ~factor(team, team), type = "bar", orientation = "h",
-            marker = list(color = unname(team_pal[p$team])),
-            text = ~paste0(team, ": ", money(payroll), "<br>", players, " players<br>Top contract: ", top_player),
-            hoverinfo = "text", textposition = "none") |>
-      layout(xaxis = list(title = "2026-27 payroll ($M)"), yaxis = list(title = "")) |>
+  output$bubbles <- renderPlotly({
+    tm <- D$teams; b <- left_join(D$bubbles, P, by = c("row_id", "team")); s <- sel_team()
+    outer <- max(sqrt(tm$tx^2 + tm$ty^2) + tm$R) + 1.2
+    p <- plot_ly(source = "bubbles") |>
+      add_trace(data = circle_xy(0, 0, outer, 200), x = ~x, y = ~y, type = "scatter", mode = "lines",
+                fill = "toself", fillcolor = "rgba(120,120,120,0.07)", line = list(color = "#555"),
+                hoverinfo = "skip", showlegend = FALSE)
+    for (i in seq_len(nrow(tm))) {
+      dim <- !is.null(s) && tm$team[i] != s
+      p <- add_trace(p, data = circle_xy(tm$tx[i], tm$ty[i], tm$R[i], 72), x = ~x, y = ~y,
+                     type = "scatter", mode = "lines", fill = "toself",
+                     fillcolor = rgba(tm$primary[i], if (dim) 0.25 else 0.9),
+                     line = list(color = tm$secondary[i], width = 2), hoverinfo = "skip", showlegend = FALSE)
+    }
+    p |>
+      add_trace(data = circle_xy(b$x, b$y, b$r, 24), x = ~x, y = ~y, type = "scatter", mode = "lines",
+                fill = "toself", fillcolor = "rgba(255,255,255,0.3)",
+                line = list(color = "rgba(255,255,255,0.8)", width = 0.7), hoverinfo = "skip", showlegend = FALSE) |>
+      add_trace(data = b, x = ~x, y = ~y, type = "scatter", mode = "markers", customdata = ~team,
+                marker = list(size = 8, opacity = 0), hoverinfo = "text", showlegend = FALSE,
+                text = ~paste0("<b>", player, "</b> (", team, ")<br>", contract_type, "<br>AAV ", money(aav, 2))) |>
+      add_trace(data = tm, x = ~tx, y = ~ty + R + 0.6, type = "scatter", mode = "text", text = ~team,
+                textfont = list(color = tm$primary, size = 11), hoverinfo = "skip", showlegend = FALSE) |>
+      layout(xaxis = list(visible = FALSE, scaleanchor = "y"), yaxis = list(visible = FALSE),
+             margin = list(l = 0, r = 0, t = 10, b = 0), hovermode = "closest") |>
+      config(displaylogo = FALSE) |> event_register("plotly_click")
+  })
+
+  output$team_title <- renderText({
+    if (is.null(sel_team())) "All teams (click a row to open one)" else
+      paste(filter(D$teams, team == sel_team())$team_name, "2026-27 contracts")
+  })
+
+  output$team_table <- renderReactable({
+    if (is.null(sel_team())) {
+      d <- D$teams |> arrange(desc(payroll)) |> transmute(team, team_name, players = n, payroll, top_player)
+      reactable(d, compact = TRUE, highlight = TRUE, defaultPageSize = 12, rowStyle = list(cursor = "pointer"),
+        onClick = htmlwidgets::JS("function(r){Shiny.setInputValue('team_pick', r.row.team, {priority:'event'})}"),
+        columns = list(team = colDef(name = "", width = 55, style = function(v) list(
+                         background = team_pal[[v]], color = "white", fontWeight = "bold")),
+                       team_name = colDef(name = "Team"), players = colDef(name = "#", width = 45),
+                       payroll = colDef(name = "Total AAV", format = usd), top_player = colDef(name = "Top contract")))
+    } else {
+      d <- P |> filter(team == sel_team()) |> arrange(desc(aav)) |>
+        transmute(player, contract_type, term = paste0(start, "-", end), aav, p_bayes)
+      reactable(d, compact = TRUE, highlight = TRUE, defaultPageSize = 20,
+        columns = list(player = colDef(name = "Player", minWidth = 140), contract_type = colDef(name = "Contract"),
+                       term = colDef(name = "Term", width = 90), aav = colDef(name = "AAV", format = usd),
+                       p_bayes = colDef(name = "P(bargain)", format = colFormat(percent = TRUE, digits = 0))))
+    }
+  })
+
+  output$commit_heat <- renderPlotly({
+    cm <- D$commitments
+    ord <- cm |> filter(season == min(season)) |> arrange(committed) |> pull(team)
+    cm <- cm |> mutate(team = factor(team, ord), lab = paste0(season, "-", substr(season + 1, 3, 4)))
+    plot_ly(cm, x = ~lab, y = ~team, z = ~committed / 1e6, type = "heatmap",
+            colors = c("#FFF4EC", "#EE6730", "#1A1A1A"),
+            text = ~paste0("<b>", team, " ", lab, "</b><br>", money(committed), " committed<br>",
+                           n_players, " players"), hoverinfo = "text",
+            colorbar = list(title = "$M")) |>
+      layout(xaxis = list(title = ""), yaxis = list(title = "")) |>
       config(displaylogo = FALSE)
   })
 
-  # ---- Bargain Finder ------------------------------------------------------------
-  shown <- reactive({
-    d <- pred |>
-      mutate(p = .data[[input$model]]) |>
-      filter(contract_type %in% input$types,
-             aav >= input$aav[1] * 1e6, aav <= input$aav[2] * 1e6)
-    if (length(input$teams)) d <- filter(d, team %in% input$teams)
+  # ---- Bargain Finder ----------------------------------------------------------
+  bf <- reactive({
+    d <- scored |>
+      mutate(p = .data[[input$bf_model]]) |>
+      filter(contract_type %in% input$bf_types,
+             aav >= input$bf_aav[1] * 1e6, aav <= input$bf_aav[2] * 1e6)
+    if (length(input$bf_teams)) d <- filter(d, team %in% input$bf_teams)
     validate(need(nrow(d) > 0, "No contracts match these filters."))
     d
   })
 
   output$bf_note <- renderText({
-    d <- shown()
-    sprintf("%d of %d contracts shown are likely bargains for 2026-27. Higher dots are more likely to be worth
-             more than they pay%s", sum(d$p >= input$cut), nrow(d),
-            if (input$model == "p_bayes") "; bars show the 90% range." else ".")
+    d <- bf()
+    sprintf("%d of %d contracts shown are likely bargains for 2026-27 (P at least %s). Higher dots are more
+             likely to be worth more than they pay.%s",
+            sum(d$p >= input$bf_cut), nrow(d), pct(input$bf_cut),
+            if (input$bf_model == "p_bayes") " Bars show the 90% range." else
+              " Switch to the Bayesian model to see uncertainty bars.")
   })
 
-  output$bf_plot <- renderPlotly({
-    d <- shown()
+  output$bf_scatter <- renderPlotly({
+    d <- bf(); bayes <- input$bf_model == "p_bayes"
     plot_ly(d, x = ~aav / 1e6, y = ~p, type = "scatter", mode = "markers", source = "finder",
-            customdata = ~player, marker = list(size = 11, color = d$color, line = list(color = "white", width = 1)),
-            error_y = if (input$model == "p_bayes")
-              list(type = "data", symmetric = FALSE, array = d$p_hi - d$p, arrayminus = d$p - d$p_lo,
-                   color = "rgba(53,53,53,0.25)") else NULL,
-            text = ~paste0("<b>", player, "</b> (", team, ")<br>", contract_type, ", AAV ", money(aav),
-                           "<br>Fair value of 2025-26 stats: ", money(fair_value), "<br>P(bargain): ", pct(p)),
+            customdata = ~player,
+            marker = list(size = 11, color = d$primary, line = list(color = "white", width = 1)),
+            error_y = if (bayes) list(type = "data", symmetric = FALSE, array = d$p_bayes_hi - d$p,
+                                      arrayminus = d$p - d$p_bayes_lo, color = "rgba(53,53,53,0.25)") else NULL,
+            text = ~paste0("<b>", player, "</b> (", team, ")<br>", contract_type, " | AAV ", money(aav),
+                           "<br>Fair value of 2025-26 stats: ", money(fair_value_prior),
+                           "<br>P(bargain): ", pct(p)),
             hoverinfo = "text") |>
       layout(xaxis = list(title = "2026-27 AAV (log scale)", type = "log",
-                          tickvals = c(1, 2, 5, 10, 20, 50), ticktext = paste0("$", c(1, 2, 5, 10, 20, 50), "M")),
+                          tickvals = c(1, 2, 3, 5, 10, 20, 30, 50), ticktext = paste0("$", c(1, 2, 3, 5, 10, 20, 30, 50), "M")),
              yaxis = list(title = "P(bargain next season)", range = c(-0.02, 1.02), tickformat = ".0%"),
-             shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = input$cut, y1 = input$cut,
-                                line = list(dash = "dash", color = "#69615E")))) |>
-      config(displaylogo = FALSE) |>
-      event_register("plotly_click")
+             shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1, y0 = input$bf_cut,
+                                y1 = input$bf_cut, line = list(dash = "dash", color = "#69615E")))) |>
+      config(displaylogo = FALSE) |> event_register("plotly_click")
   })
 
   output$bf_table <- renderReactable({
-    d <- shown() |> arrange(desc(p)) |>
-      select(player, team, contract_type, age, aav, fair_value, p, p_lo, p_hi)
+    d <- bf() |> arrange(desc(p)) |>
+      transmute(player, team, contract_type, age, aav, fair_value_prior, p, lo = p_bayes_lo, hi = p_bayes_hi)
+    cut <- input$bf_cut
     reactable(d, searchable = TRUE, compact = TRUE, highlight = TRUE, defaultPageSize = 10,
       rowStyle = list(cursor = "pointer"),
-      onClick = htmlwidgets::JS("function(r){Shiny.setInputValue('pick', r.row.player, {priority:'event'})}"),
+      onClick = htmlwidgets::JS("function(r){Shiny.setInputValue('bf_pick', r.row.player, {priority:'event'})}"),
       columns = list(
-        player = colDef(name = "Player", minWidth = 150), team = colDef(name = "Team", width = 60),
-        contract_type = colDef(name = "Contract"), age = colDef(name = "Age", width = 55),
-        aav = colDef(name = "AAV", format = colFormat(prefix = "$", separators = TRUE, digits = 0)),
-        fair_value = colDef(name = "Fair value (last season)", format = colFormat(prefix = "$", separators = TRUE, digits = 0)),
-        p = colDef(name = "P(bargain)", format = colFormat(percent = TRUE, digits = 0),
-                   style = function(v) list(color = if (v >= input$cut) "#1E8C45" else "#C8102E", fontWeight = "bold")),
-        p_lo = colDef(name = "90% low", format = colFormat(percent = TRUE, digits = 0), width = 75),
-        p_hi = colDef(name = "90% high", format = colFormat(percent = TRUE, digits = 0), width = 75)))
+        player = colDef(name = "Player", minWidth = 150),
+        team = colDef(name = "Team", width = 60, style = function(v) list(
+          background = team_pal[[v]] %||% "#888", color = "white", fontWeight = "bold")),
+        contract_type = colDef(name = "Contract", minWidth = 100), age = colDef(name = "Age", width = 55),
+        aav = colDef(name = "AAV", format = usd), fair_value_prior = colDef(name = "Fair value (last season)", format = usd),
+        p = colDef(name = "P(bargain)", minWidth = 120, cell = function(v) div(
+          style = "display:flex;align-items:center;gap:6px;",
+          div(style = sprintf("height:10px;width:%.0f%%;background:%s;border-radius:3px;", 60 * v,
+                              if (v >= cut) "#EE6730" else "#BDBDBD")), pct(v))),
+        lo = colDef(name = "90% low", format = colFormat(percent = TRUE, digits = 0), width = 75),
+        hi = colDef(name = "90% high", format = colFormat(percent = TRUE, digits = 0), width = 75)))
   })
 
   observe({
-    d <- arrange(shown(), desc(aav)); s <- isolate(input$player)
-    updateSelectizeInput(session, "player", choices = d$player,
+    d <- arrange(bf(), desc(aav)); s <- isolate(input$wi_player)
+    updateSelectizeInput(session, "wi_player", choices = d$player,
                          selected = if (!is.null(s) && s %in% d$player) s else d$player[1])
   })
-  observeEvent(suppressWarnings(event_data("plotly_click", source = "finder")), {
-    pk <- event_data("plotly_click", source = "finder")$customdata
-    if (!is.null(pk)) updateSelectizeInput(session, "player", selected = pk)
+  observeEvent(click("finder"), {
+    pk <- click("finder")$customdata
+    if (!is.null(pk)) updateSelectizeInput(session, "wi_player", selected = pk)
   })
-  observeEvent(input$pick, updateSelectizeInput(session, "player", selected = input$pick))
+  observeEvent(input$bf_pick, updateSelectizeInput(session, "wi_player", selected = input$bf_pick))
 
-  chosen <- reactive({ r <- filter(pred, player == input$player); req(nrow(r) == 1); r })
-  observeEvent(chosen(), updateSliderInput(session, "new_aav", value = round(chosen()$aav / 1e6 * 2) / 2,
-                                           max = max(70, ceiling(chosen()$aav / 1e6))))
+  wi_row <- reactive({ r <- filter(scored, player == input$wi_player); req(nrow(r) == 1); r })
+  observeEvent(wi_row(), {
+    r <- wi_row()
+    updateSliderInput(session, "wi_aav", value = round(r$aav / 1e6 * 2) / 2, max = max(70, ceiling(r$aav / 1e6)))
+  })
 
-  output$wi_plot <- renderPlotly({
-    r <- chosen()
-    grid <- exp(seq(log(max(1e6, r$aav * 0.3)), log(r$aav * 2.5), length.out = 40))
-    band <- do.call(rbind, lapply(grid, function(a) {
-      d <- whatif(r$row_id, r$aav, a)
-      data.frame(aav = a / 1e6, med = median(d), lo = quantile(d, 0.05), hi = quantile(d, 0.95))
-    }))
-    pts <- data.frame(aav = c(r$aav / 1e6, input$new_aav), lab = c("Current AAV", "Negotiated AAV"))
+  output$wi_curve <- renderPlotly({
+    r <- wi_row()
+    grid <- exp(seq(log(max(1e6, r$aav * 0.3)), log(r$aav * 2.5), length.out = 50))
+    band <- do.call(rbind, lapply(grid, function(a) { d <- whatif(r$row_id, r$aav, a)
+      data.frame(aav = a / 1e6, med = median(d), lo = quantile(d, .05), hi = quantile(d, .95)) }))
+    pts <- data.frame(aav = c(r$aav, input$wi_aav * 1e6) / 1e6, lab = c("Current AAV", "Negotiated AAV"))
     pts$p <- sapply(pts$aav * 1e6, function(a) mean(whatif(r$row_id, r$aav, a)))
     plot_ly(band, x = ~aav) |>
-      add_ribbons(ymin = ~lo, ymax = ~hi, fillcolor = "rgba(255,87,119,0.18)", line = list(color = "transparent"),
+      add_ribbons(ymin = ~lo, ymax = ~hi, fillcolor = "rgba(238,103,48,0.20)", line = list(color = "transparent"),
                   name = "90% range", hoverinfo = "skip") |>
-      add_lines(y = ~med, line = list(color = "#FF5777", width = 3), name = "Median P(bargain)") |>
-      add_markers(data = pts, x = ~aav, y = ~p, name = ~lab,
-                  marker = list(size = 13, color = c("#353535", "#F0B03B"))) |>
+      add_lines(y = ~med, line = list(color = "#EE6730", width = 3), name = "Median P(bargain)",
+                hovertemplate = "$%{x:.1f}M: %{y:.0%}<extra></extra>") |>
+      add_markers(data = pts, x = ~aav, y = ~p, text = ~lab, name = ~lab,
+                  marker = list(size = 13, color = c("#0B0B0B", "#EE6730"), line = list(color = "white", width = 2)),
+                  hovertemplate = "%{text}: $%{x:.1f}M, %{y:.0%}<extra></extra>") |>
       layout(xaxis = list(title = "AAV ($M)"), yaxis = list(title = "P(bargain)", range = c(0, 1), tickformat = ".0%"),
              legend = list(orientation = "h", y = -0.25)) |>
       config(displaylogo = FALSE)
   })
 
   output$wi_text <- renderUI({
-    r <- chosen(); d <- whatif(r$row_id, r$aav, input$new_aav * 1e6)
+    r <- wi_row(); d <- whatif(r$row_id, r$aav, input$wi_aav * 1e6)
     grid <- exp(seq(log(5e5), log(1.2e8), length.out = 300))
-    med  <- sapply(grid, function(a) median(whatif(r$row_id, r$aav, a)))
-    be   <- if (any(med >= 0.5) && any(med < 0.5)) money(grid[max(which(med >= 0.5))]) else "outside $0.5M-$120M"
+    med <- sapply(grid, function(a) median(whatif(r$row_id, r$aav, a)))
+    be <- if (any(med >= 0.5) && any(med < 0.5)) grid[max(which(med >= 0.5))] else NA
     tagList(
-      p(strong(r$player), paste0(" (", r$team, ", ", r$contract_type, ")")),
-      p("Current AAV ", strong(money(r$aav)), "; fair value of 2025-26 stats ", strong(money(r$fair_value))),
-      p("At ", strong(paste0("$", input$new_aav, "M")), ": P(bargain) ", strong(pct(mean(d))),
-        sprintf(" (90%%: %s to %s)", pct(quantile(d, 0.05)), pct(quantile(d, 0.95)))),
-      p("Break-even price (median P = 50%): ", strong(be)))
+      p(strong(r$player), paste0(" - ", r$team_name, ", ", r$contract_type)),
+      p("Current AAV ", strong(money(r$aav)), "; fair value of 2025-26 stats ", strong(money(r$fair_value_prior))),
+      p("At ", strong(sprintf("$%sM", input$wi_aav)), ": P(bargain) ", strong(pct(mean(d))),
+        sprintf(" (90%%: %s-%s)", pct(quantile(d, .05)), pct(quantile(d, .95)))),
+      p("Break-even price (median P = 50%): ", strong(if (is.na(be)) "outside $0.5M-$120M" else money(be))))
   })
 
-  # ---- Lineup Builder -----------------------------------------------------------------
+  # ---- Lineup Builder -------------------------------------------------------------
   lineup <- reactive({
     picks <- sapply(1:5, function(i) input[[paste0("slot", i)]] %||% "")
-    d <- pred[match(picks[picks != ""], pred$player), ]
+    d <- data.frame(slot = 1:5, player = picks) |> filter(player != "") |>
+      left_join(scored, by = "player")
     validate(need(nrow(d) > 0, "Pick at least one player."))
     d
   })
 
   output$lineup_table <- renderReactable({
     d <- lineup() |>
-      transmute(player, team, aav, pts_pg, trb_pg, ast_pg, stl_pg, blk_pg, p_bayes,
-                stat_avg = (pts_pg + trb_pg + ast_pg + stl_pg + blk_pg) / 5, cum_aav = cumsum(aav))
+      transmute(slot, player, team, aav, pts_pg, trb_pg, ast_pg, stl_pg, blk_pg, p_bayes) |>
+      mutate(stat_avg = rowMeans(cbind(pts_pg, trb_pg, ast_pg, stl_pg, blk_pg), na.rm = TRUE),
+             cum_aav = cumsum(aav))
     st <- function(nm) colDef(name = nm, format = colFormat(digits = 1),
                               footer = function(v) sprintf("avg %.1f", mean(v, na.rm = TRUE)))
-    reactable(d, bordered = TRUE, pagination = FALSE,
-      defaultColDef = colDef(footerStyle = list(fontWeight = "bold")),
+    reactable(d, bordered = TRUE, highlight = TRUE, pagination = FALSE,
+      defaultColDef = colDef(footerStyle = list(fontWeight = "bold", background = "#FFF4EC")),
       columns = list(
-        player = colDef(name = "Player", minWidth = 150, footer = "Lineup"), team = colDef(name = "Team", width = 60),
-        aav = colDef(name = "AAV", format = colFormat(prefix = "$", separators = TRUE, digits = 0),
-                     footer = function(v) paste("total", money(sum(v), 2))),
+        slot = colDef(name = "Slot", width = 50, footer = ""), player = colDef(name = "Player", minWidth = 150, footer = "Lineup"),
+        team = colDef(name = "Team", width = 60, style = function(v) list(
+          background = team_pal[[v]] %||% "#888", color = "white", fontWeight = "bold")),
+        aav = colDef(name = "AAV", format = usd, footer = function(v) paste("total", money(sum(v), 2))),
         pts_pg = st("PTS"), trb_pg = st("REB"), ast_pg = st("AST"), stl_pg = st("STL"), blk_pg = st("BLK"),
-        p_bayes = colDef(name = "P(bargain)", format = colFormat(percent = TRUE, digits = 0)),
+        p_bayes = colDef(name = "P(bargain)", format = colFormat(percent = TRUE, digits = 0),
+                         footer = function(v) paste("avg", pct(mean(v)))),
         stat_avg = colDef(name = "Avg of 5 stats", format = colFormat(digits = 2),
                           footer = function(v) sprintf("avg %.2f", mean(v, na.rm = TRUE))),
-        cum_aav = colDef(name = "Cumulative AAV", format = colFormat(prefix = "$", separators = TRUE, digits = 0))))
+        cum_aav = colDef(name = "Cumulative AAV", format = usd, footer = function(v) money(max(v), 2))))
   })
 
-  output$lineup_text <- renderUI({
-    d <- lineup(); pts <- sum(d$pts_pg, na.rm = TRUE)
-    card(h4("Lineup economics"),
-         p(strong("Total AAV: "), money(sum(d$aav), 2), "; cost per point per game: ",
-           strong(if (pts > 0) money(sum(d$aav) / pts, 2) else "-")),
-         p(strong("Expected bargains next season: "), sprintf("%.1f of %d", sum(d$p_bayes), nrow(d))))
+  output$lineup_summary <- renderUI({
+    d <- lineup(); total <- sum(d$aav); pts <- sum(d$pts_pg, na.rm = TRUE)
+    div(class = "card",
+      h4("Lineup economics"),
+      p(strong("Total AAV: "), money(total, 2), " (", sprintf("%.1f%%", 100 * total / sum(P$aav)),
+        " of all 2026-27 salary)"),
+      p(strong("Combined points per game: "), sprintf("%.1f", pts), "; cost per point: ",
+        strong(if (pts > 0) money(total / pts, 2) else "-")),
+      p(strong("Expected bargains next season: "), sprintf("%.1f of %d", sum(d$p_bayes), nrow(d)),
+        " (sum of the players' P(bargain))"))
   })
 
-  # ---- Model Lab ---------------------------------------------------------------------
+  # ---- Model Lab ------------------------------------------------------------------
   output$lab_note <- renderText({
-    cv <- filter(D$comparison, !is.na(mean_roc_auc)) |> slice_max(mean_roc_auc, n = 1)
-    sprintf("Every model beats the baseline (AUC 0.50). %s has the best cross-validated AUC (%.3f); the
-             Bayesian logistic regression is a little lower in cross-validation (%.3f) and %.3f on the test set,
-             within noise of the rest. The app uses it because it is the only model that gives each player a
-             credible interval and a price what-if. The pretrained lasso chose alpha = %.1f.",
-            unname(model_names[cv$wflow_id]), cv$mean_roc_auc, final$mean_roc_auc, final$test_auc,
-            D$meta$alphahat)
+    best <- D$comparison |> filter(key != "null") |> slice_max(cv_auc, n = 1)
+    sprintf("Every model beats the baseline (AUC 0.50) by a wide margin, and their test-set 95%% ranges overlap.
+             %s has the best cross-validated AUC (%.3f). The Bayesian logistic regression is a little lower in
+             cross-validation (%.3f) and %.3f on the test set, within noise of the rest. The app uses it because it
+             is the only model that gives each player a credible interval and a price what-if. The pretrained
+             lasso chose alpha = %s.",
+            best$label, best$cv_auc, final$cv_auc, final$test_auc, D$meta$alpha)
   })
 
   output$lab_table <- renderReactable({
-    d <- D$comparison |>
-      mutate(model = unname(model_names[wflow_id]) %||% wflow_id) |>
-      select(model, mean_roc_auc, std_err_roc_auc, test_auc, test_accuracy, test_brier)
+    d <- D$comparison |> arrange(desc(cv_auc)) |>
+      transmute(label, framework, cv_auc, cv_se, within_1se, test_auc,
+                ci = ifelse(is.na(auc_lo), "-", sprintf("%.2f-%.2f", auc_lo, auc_hi)), test_accuracy, test_brier, final)
+    bar <- function(v) if (is.na(v)) "-" else div(style = "display:flex;align-items:center;gap:6px;",
+      div(style = sprintf("height:10px;width:%.0f%%;background:#EE6730;border-radius:3px;", 100 * (v - 0.45) / 0.5)),
+      sprintf("%.3f", v))
     reactable(d, compact = TRUE, highlight = TRUE, pagination = FALSE,
-      rowStyle = function(i) if (grepl("final", d$model[i])) list(background = "#FFF6D9", fontWeight = "bold"),
-      columns = list(model = colDef(name = "Model", minWidth = 180),
-        mean_roc_auc = colDef(name = "CV AUC", format = colFormat(digits = 3), na = "-"),
-        std_err_roc_auc = colDef(name = "CV SE", format = colFormat(digits = 3), na = "-"),
-        test_auc = colDef(name = "Test AUC", format = colFormat(digits = 3)),
+      rowStyle = function(i) if (d$final[i]) list(background = "#FDE3D3", fontWeight = "bold"),
+      columns = list(label = colDef(name = "Model", minWidth = 180), framework = colDef(name = "Framework"),
+        cv_auc = colDef(name = "CV AUC", minWidth = 130, cell = bar), cv_se = colDef(name = "SE", width = 65, cell = function(v) if (is.na(v)) "-" else sprintf("%.3f", v)),
+        within_1se = colDef(name = "Within 1 SE", width = 90, cell = function(v) if (isTRUE(v)) "✓" else ""),
+        test_auc = colDef(name = "Test AUC", minWidth = 130, cell = bar), ci = colDef(name = "Test 95% CI"),
         test_accuracy = colDef(name = "Test accuracy", format = colFormat(percent = TRUE, digits = 1)),
-        test_brier = colDef(name = "Test Brier", format = colFormat(digits = 3))))
+        test_brier = colDef(name = "Test Brier", format = colFormat(digits = 3)),
+        final = colDef(name = "Final", width = 55, cell = function(v) if (v) "★" else "")))
   })
 
-  output$coef_plot <- renderPlotly({
+  output$lab_roc <- renderPlotly({
+    plot_ly(D$roc, x = ~fpr, y = ~tpr, color = ~label, type = "scatter", mode = "lines",
+            colors = c("#EE6730", "#0B0B0B", "#9A9A9A", "#F7B38E"), line = list(width = 2.5)) |>
+      add_lines(x = c(0, 1), y = c(0, 1), color = I("#BBBBBB"), line = list(dash = "dot"),
+                showlegend = FALSE, inherit = FALSE) |>
+      layout(xaxis = list(title = "False positive rate"), yaxis = list(title = "True positive rate"),
+             legend = list(orientation = "h", y = -0.2)) |>
+      config(displaylogo = FALSE)
+  })
+
+  output$lab_coefs <- renderPlotly({
     d <- D$coefs |> arrange(median) |> mutate(term = factor(term, term))
-    col <- ifelse(d$lo90 > 0, "#41CC6B", ifelse(d$hi90 < 0, "#FF5777", "#69615E"))
-    plot_ly(d, x = ~median, y = ~term, type = "scatter", mode = "markers", marker = list(size = 10, color = col),
+    col <- c("Raises P(bargain)" = "#EE6730", "Lowers P(bargain)" = "#0B0B0B", "Interval crosses 0" = "#AFAFAF")
+    plot_ly(d, x = ~median, y = ~term, type = "scatter", mode = "markers",
+            marker = list(size = 10, color = unname(col[d$direction])),
             error_x = list(type = "data", symmetric = FALSE, array = ~hi90 - median,
                            arrayminus = ~median - lo90, color = "#69615E"),
-            text = ~sprintf("%s: %.2f (90%%: %.2f to %.2f)", term, median, lo90, hi90), hoverinfo = "text") |>
-      layout(xaxis = list(title = "log-odds of a bargain per 1 SD"), yaxis = list(title = ""),
-             margin = list(l = 190)) |>
+            text = ~sprintf("%s<br>median %.2f (90%%: %.2f to %.2f)", term, median, lo90, hi90),
+            hoverinfo = "text") |>
+      layout(xaxis = list(title = "log-odds per 1 SD"), yaxis = list(title = ""), margin = list(l = 190)) |>
       config(displaylogo = FALSE)
   })
 }

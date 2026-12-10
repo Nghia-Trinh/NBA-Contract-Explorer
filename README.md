@@ -14,7 +14,7 @@ A front office wants to spend its salary cap (AAV) on a roster that finishes top
 analysis.qmd                  # the whole study, in the course's tidymodels style
 app/app.R                     # Shiny app (reads app/app_data.rds)
 app/app_data.rds              # small data file written by analysis.qmd
-data/                         # contract-season panel, 2021-22 to 2026-27
+data/                         # contract-season panel 2021-22 to 2026-27, and Spotrac contracts (future commitments)
 slides/                       # final presentation
 images/                       # app screenshots
 .github/workflows/pages.yml   # builds the app with shinylive and publishes to GitHub Pages
@@ -56,5 +56,6 @@ shiny::runApp("app")
 
 The app runs in the browser with [shinylive](https://posit-dev.github.io/r-shinylive/) (webR), so GitHub Pages can host it without a server. Every push to `main` that touches `app/` runs `.github/workflows/pages.yml`, which exports the app and publishes it. One-time setup: **Settings → Pages → Source: GitHub Actions**. The first load downloads R packages into the browser and takes 20–60 seconds.
 
+![Market](images/app_market.png)
 ![Bargain Finder](images/app_bargain_finder.png)
 ![Model Lab](images/app_model_lab.png)

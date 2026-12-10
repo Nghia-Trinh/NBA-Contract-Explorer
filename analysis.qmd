@@ -144,9 +144,10 @@ collect_metrics(fv_cv)
 ## RMSE in $M (back-transformed)
 fv_last <- last_fit(fv_wf, fv_split, metrics = metric_set(rmse, rsq))
 fv_test <- collect_predictions(fv_last)
-tibble(model = c("Null (mean log AAV)", "Linear regression"),
+stage1_rmse <- tibble(model = c("Null (mean log AAV)", "Linear regression"),
        test_rmse_musd = c(rmse_vec(exp(fv_test$log_aav), rep(exp(mean(training(fv_split)$log_aav)), nrow(fv_test))),
                           rmse_vec(exp(fv_test$log_aav), exp(fv_test$.pred))) / 1e6)
+stage1_rmse
 
 fv_fit <- extract_workflow(fv_last)
 fv_fit |> extract_fit_parsnip() |> tidy() |> arrange(desc(abs(estimate)))
@@ -375,24 +376,153 @@ bayes_coefs
 
 ## 2026-27 predictions for the app
 
+Everything the app shows is computed here, so the app itself only filters and plots.
+
 ```{r app_data}
 nba_score <- nba_model |> filter(set == "score")
 score_baked <- bake(extract_recipe(final_fits$base_bayes), new_data = nba_score) |> select(-bargain)
 
-## Posterior draws of P(bargain) for every 2026-27 contract
+## Posterior draws of P(bargain) for every scored 2026-27 contract
 score_draws <- posterior_epred(bayes_fit, newdata = score_baked)
+score_x <- bake(nba_prep, new_data = nba_score) |> select(-bargain) |> as.matrix()
+p_of <- function(id) predict(final_fits[[id]], nba_score, type = "prob")$.pred_Yes
 
-predictions <- nba_score |>
-  select(row_id, player, team, pos, contract_type, age = age_in_season, start, end, aav,
-         g, mpg, pts_pg, trb_pg, ast_pg, stl_pg, blk_pg, vorp, fv_prior) |>
-  mutate(fair_value = exp(fv_prior),
-         p_bayes    = colMeans(score_draws),
-         p_lo       = apply(score_draws, 2, quantile, 0.05),
-         p_hi       = apply(score_draws, 2, quantile, 0.95),
-         p_stack    = predict(nba_stack, nba_score, type = "prob")$.pred_Yes,
-         p_glmnet   = predict(final_fits$base_glmnet, nba_score, type = "prob")$.pred_Yes,
-         p_xgb      = predict(final_fits$base_xgb, nba_score, type = "prob")$.pred_Yes) |>
-  select(-fv_prior)
+scores <- nba_score |>
+  transmute(row_id, contract_type, fair_value_prior = exp(fv_prior),
+            p_bayes    = colMeans(score_draws),
+            p_bayes_lo = apply(score_draws, 2, quantile, 0.05),
+            p_bayes_hi = apply(score_draws, 2, quantile, 0.95),
+            p_logistic = p_of("base_log"), p_lasso = p_of("base_glmnet"),
+            p_rf = p_of("base_rf"), p_xgb = p_of("base_xgb"),
+            p_stack    = predict(nba_stack, nba_score, type = "prob")$.pred_Yes,
+            p_ptlasso  = as.numeric(predict(use_pt, xtest = score_x,
+                                            groupstest = pt_group(nba_score$contract_type),
+                                            type = "response")$yhatpre))
+
+team_colors <- tribble(
+  ~team, ~team_name, ~primary, ~secondary,
+  "ATL", "Atlanta Hawks", "#E03A3E", "#C1D32F",   "BOS", "Boston Celtics", "#007A33", "#BA9653",
+  "BKN", "Brooklyn Nets", "#000000", "#AAAAAA",   "CHA", "Charlotte Hornets", "#1D1160", "#00788C",
+  "CHI", "Chicago Bulls", "#CE1141", "#000000",   "CLE", "Cleveland Cavaliers", "#860038", "#FDBB30",
+  "DAL", "Dallas Mavericks", "#00538C", "#B8C4CA", "DEN", "Denver Nuggets", "#0E2240", "#FEC524",
+  "DET", "Detroit Pistons", "#C8102E", "#1D42BA", "GSW", "Golden State Warriors", "#1D428A", "#FFC72C",
+  "HOU", "Houston Rockets", "#CE1141", "#C4CED4", "IND", "Indiana Pacers", "#002D62", "#FDBB30",
+  "LAC", "LA Clippers", "#C8102E", "#1D428A",     "LAL", "Los Angeles Lakers", "#552583", "#FDB927",
+  "MEM", "Memphis Grizzlies", "#5D76A9", "#12173F", "MIA", "Miami Heat", "#98002E", "#F9A01B",
+  "MIL", "Milwaukee Bucks", "#00471B", "#EEE1C6", "MIN", "Minnesota Timberwolves", "#0C2340", "#236192",
+  "NOP", "New Orleans Pelicans", "#0C2340", "#C8102E", "NYK", "New York Knicks", "#006BB6", "#F58426",
+  "OKC", "Oklahoma City Thunder", "#007AC1", "#EF3B24", "ORL", "Orlando Magic", "#0077C0", "#C4CED4",
+  "PHI", "Philadelphia 76ers", "#006BB6", "#ED174C", "PHX", "Phoenix Suns", "#1D1160", "#E56020",
+  "POR", "Portland Trail Blazers", "#E03A3E", "#000000", "SAC", "Sacramento Kings", "#5A2D81", "#63727A",
+  "SAS", "San Antonio Spurs", "#8A8D8F", "#000000", "TOR", "Toronto Raptors", "#CE1141", "#000000",
+  "UTA", "Utah Jazz", "#002B5C", "#F9A01B",       "WAS", "Washington Wizards", "#002B5C", "#E31837")
+
+## Every 2026-27 contract (two-way and rookie deals too, for the market view)
+players_26 <- nba |>
+  filter(season_start == 2026, aav > 0) |>
+  transmute(row_id, player, team, pos, age = age_in_season, start, end, aav,
+            two_way, rookie = no_prior_nba_stats == 1,
+            g, mpg, pts_pg, trb_pg, ast_pg, stl_pg, blk_pg, vorp, xrapm_total) |>
+  left_join(scores, by = "row_id") |>
+  mutate(contract_type = case_when(!is.na(contract_type) ~ contract_type,
+                                   two_way == 1 ~ "Two-way",
+                                   rookie ~ "Rookie (no NBA stats yet)",
+                                   TRUE ~ "Not scored")) |>
+  left_join(team_colors, by = "team") |>
+  mutate(team_name = coalesce(team_name, team),
+         primary = coalesce(primary, "#888888"), secondary = coalesce(secondary, "#CCCCCC")) |>
+  select(-two_way, -rookie)
+
+## Circle packing for the market bubble chart: largest circle first, each new one as close to the centre as fits
+pack_circles <- function(r, gap = 0, n_angles = 72) {
+  n <- length(r); x <- y <- rep(NA_real_, n)
+  theta <- seq(0, 2 * pi, length.out = n_angles + 1)[-1]
+  placed <- integer(0)
+  for (i in order(r, decreasing = TRUE)) {
+    if (!length(placed)) { x[i] <- 0; y[i] <- 0 } else {
+      need <- r[placed] + r[i] + gap
+      cx <- as.vector(outer(cos(theta), need) + rep(x[placed], each = n_angles))
+      cy <- as.vector(outer(sin(theta), need) + rep(y[placed], each = n_angles))
+      d2 <- outer(cx, x[placed], "-")^2 + outer(cy, y[placed], "-")^2
+      score <- sqrt(cx^2 + cy^2)
+      score[rowSums(sweep(d2, 2, (need - 1e-6)^2, "<")) > 0] <- Inf
+      b <- which.min(score); x[i] <- cx[b]; y[i] <- cy[b]
+    }
+    placed <- c(placed, i)
+  }
+  x <- x - (max(x + r) + min(x - r)) / 2
+  y <- y - (max(y + r) + min(y - r)) / 2
+  list(x = x, y = y, R = max(sqrt(x^2 + y^2) + r))
+}
+
+bubbles <- players_26 |>
+  mutate(r = sqrt(aav / 1e6)) |>
+  group_by(team) |>
+  group_modify(\(d, k) { p <- pack_circles(d$r, gap = 0.04); mutate(d, lx = p$x, ly = p$y, inner_R = p$R) }) |>
+  ungroup()
+teams <- bubbles |>
+  group_by(team, team_name, primary, secondary) |>
+  summarise(R = first(inner_R) * 1.05 + 0.2, payroll = sum(aav), n = n(),
+            top_player = player[which.max(aav)], .groups = "drop")
+tp <- pack_circles(teams$R, gap = 0.6)
+teams <- mutate(teams, tx = tp$x, ty = tp$y)
+bubbles <- bubbles |>
+  left_join(select(teams, team, tx, ty), by = "team") |>
+  transmute(row_id, team, x = tx + lx, y = ty + ly, r)
+
+## Cap already committed to future seasons (signed contracts and extensions)
+contracts_csv <- read_csv("data/nba-contracts-contracts.csv", show_col_types = FALSE)
+names(contracts_csv) <- c("player", "pos", "team_raw", "age", "start", "end", "yrs",
+                          "value", "aav", "cash2", "cash3")[seq_along(contracts_csv)]
+commitments <- contracts_csv |>
+  transmute(player = str_squish(player), team = word(str_squish(team_raw), 1),
+            start, end, aav = parse_number(as.character(aav))) |>
+  filter(!is.na(aav)) |>
+  crossing(season = 2026:2030) |>
+  filter(start <= season, end >= season) |>
+  group_by(player, season) |> slice_max(start, n = 1, with_ties = FALSE) |> ungroup() |>
+  group_by(team, season) |>
+  summarise(committed = sum(aav), n_players = n(), .groups = "drop") |>
+  complete(team = team_colors$team, season = 2026:2030, fill = list(committed = 0, n_players = 0))
+
+## Model evidence: bootstrap 95% CI for test AUC, within-1-SE flag, ROC curves
+labels <- c(base_bayes = "Bayesian logistic (final)", base_log = "Logistic regression",
+            base_glmnet = "Elastic net logistic", base_rf = "Random forest", base_xgb = "XGBoost",
+            base_stack = "Stacked ensemble", base_ptlasso = "Pretrained lasso", null = "Null (bargain rate)")
+framework <- c(base_bayes = "rstanarm (stan)", base_log = "tidymodels", base_glmnet = "tidymodels",
+               base_rf = "tidymodels", base_xgb = "tidymodels", base_stack = "stacks",
+               base_ptlasso = "ptLasso", null = "baseline")
+boot_idx <- map(1:1000, \(b) sample(nrow(nba_test), replace = TRUE))
+auc_ci <- map_dfr(names(test_probs), \(id) {
+  a <- map_dbl(boot_idx, \(i) nba_auc(nba_test$bargain[i], test_probs[[id]][i]))
+  tibble(wflow_id = id, auc_lo = quantile(a, 0.025, na.rm = TRUE), auc_hi = quantile(a, 0.975, na.rm = TRUE))
+}) |> mutate(across(c(auc_lo, auc_hi), \(v) if_else(wflow_id == "null", NA_real_, v)))
+
+comparison_app <- comparison |>
+  left_join(auc_ci, by = "wflow_id") |>
+  transmute(key = wflow_id, label = labels[wflow_id], framework = framework[wflow_id],
+            cv_auc = mean_roc_auc, cv_se = std_err_roc_auc, test_auc, auc_lo, auc_hi,
+            test_accuracy, test_brier,
+            within_1se = !is.na(cv_auc) & cv_auc >= best_cv$mean_roc_auc - best_cv$std_err_roc_auc,
+            final = key == "base_bayes")
+
+roc <- map_dfr(c("base_log", "base_ptlasso", "base_bayes", "base_stack"), \(id)
+  roc_curve(tibble(truth = nba_test$bargain, p = test_probs[[id]]), truth, p, event_level = "second") |>
+    transmute(label = labels[[id]], fpr = 1 - specificity, tpr = sensitivity))
+
+pretty_term <- c(log_aav = "log(AAV)", fv_gap = "Fair-value gap (last season)", age_in_season = "Age",
+                 years_left = "Years left on deal", availability_pct = "Availability %", injury_flag = "Injury flag",
+                 mpg = "Minutes per game", pts_pg = "Points per game", trb_pg = "Rebounds per game",
+                 ast_pg = "Assists per game", stl_pg = "Steals per game", blk_pg = "Blocks per game",
+                 vorp = "VORP", xrapm_total = "xRAPM", ows = "Offensive win shares", ast_to_ratio = "AST/TO ratio",
+                 contract_type_Minimum = "Minimum deal (vs Extension)",
+                 contract_type_Rookie.scale = "Rookie scale (vs Extension)",
+                 contract_type_Veteran.FA = "Veteran FA (vs Extension)")
+coefs_app <- bayes_coefs |>
+  mutate(p_positive = map_dbl(term, \(t) mean(bayes_draws[, t] > 0)),
+         direction = case_when(lo90 > 0 ~ "Raises P(bargain)", hi90 < 0 ~ "Lowers P(bargain)",
+                               TRUE ~ "Interval crosses 0"),
+         term = coalesce(pretty_term[term], term))
 
 ## Price what-if: a new price moves log(AAV) up and fv_gap down by the same amount
 norm_sd <- tidy(extract_recipe(final_fits$base_bayes), number = 4) |>
@@ -400,18 +530,15 @@ norm_sd <- tidy(extract_recipe(final_fits$base_bayes), number = 4) |>
 keep <- seq(1, nrow(bayes_draws), by = 4)
 
 app_data <- list(
-  predictions = predictions,
-  payroll = nba |> filter(season_start == 2026) |>
-    group_by(team) |> summarise(payroll = sum(aav), players = n(),
-                                top_player = player[which.max(aav)]),
-  comparison = comparison,
-  coefs = bayes_coefs,
+  players = players_26, teams = teams, bubbles = bubbles, commitments = commitments,
+  team_colors = team_colors, comparison = comparison_app, roc = roc, coefs = coefs_app,
   whatif = list(eta = round(posterior_linpred(bayes_fit, newdata = score_baked)[keep, ], 4),
                 beta = round(bayes_draws[keep, c("log_aav", "fv_gap")], 4),
                 sd = setNames(norm_sd$value, norm_sd$terms),
                 row_id = nba_score$row_id),
   meta = list(n_panel = nrow(panel), n_labeled = nrow(nba_labeled), n_test = nrow(nba_test),
-              bargain_rate = mean(nba_labeled$bargain == "Yes"), alphahat = use_pt$alphahat)
+              n_score = nrow(nba_score), bargain_rate = mean(nba_labeled$bargain == "Yes"),
+              stage1 = stage1_rmse, alpha = use_pt$alphahat)
 )
-saveRDS(app_data, "app/app_data.rds")
+saveRDS(app_data, "app/app_data.rds", compress = "xz")
 ```
