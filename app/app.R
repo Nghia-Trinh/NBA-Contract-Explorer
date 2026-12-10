@@ -460,8 +460,14 @@ server <- function(input, output, session) {
              %s has the best cross-validated AUC (%.3f). The Bayesian logistic regression is a little lower in
              cross-validation (%.3f) and %.3f on the test set, within noise of the rest. The app uses it because it
              is the only model that gives each player a credible interval and a price what-if. The pretrained
-             lasso chose alpha = %s.",
-            best$label, best$cv_auc, final$cv_auc, final$test_auc, D$meta$alpha)
+             lasso chose alpha = %s and scores %.3f in the same cross-validation. Two rows show \"-\" for CV AUC on
+             purpose. The stacked ensemble is built from the other models' cross-validated predictions, so those
+             same folds cannot score it fairly (it would be graded on data it learned from); a fair score needs the
+             whole stack rebuilt inside every fold, so it is judged on the test set only. The null model predicts the
+             same bargain rate for every player, so it cannot rank anyone: its AUC is 0.50 by definition, as the
+             test set confirms.",
+            best$label, best$cv_auc, final$cv_auc, final$test_auc, D$meta$alpha,
+            filter(D$comparison, key == "base_ptlasso")$cv_auc)
   })
 
   output$lab_table <- renderReactable({

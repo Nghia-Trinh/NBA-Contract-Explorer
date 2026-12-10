@@ -37,11 +37,13 @@ images/                       # app screenshots
 | Bayesian logistic (used in app) | 0.865 | **0.882** | **0.140** |
 | Logistic regression | 0.857 | 0.875 | 0.143 |
 | Elastic net | 0.876 | 0.875 | 0.153 |
-| Stacked ensemble | – | 0.872 | 0.144 |
+| Stacked ensemble | – (test only) | 0.872 | 0.144 |
 | XGBoost | **0.888** | 0.868 | 0.149 |
 | Pretrained lasso (alpha = 0.5) | 0.855 | 0.863 | 0.158 |
 | Random forest | 0.878 | 0.863 | 0.149 |
-| Null | – | 0.500 | 0.243 |
+| Null | 0.500 by definition | 0.500 | 0.243 |
+
+The stacked ensemble has no CV AUC because it is built from the other models' cross-validated predictions, so those folds cannot score it fairly; it is judged on the test set only. The null model predicts the same rate for everyone, so its AUC is 0.50 by definition.
 
 XGBoost is best in cross-validation; all models are within noise of each other on the 97-season test set. The app uses the Bayesian logistic regression because it gives every player a credible interval and supports the price what-if. All R-hat values are 1.00. The strongest signal is `fv_gap` (already worth more than his pay last season); age pushes the other way. Stage 1 test RMSE is $9.5M vs $17.5M for the null.
 
