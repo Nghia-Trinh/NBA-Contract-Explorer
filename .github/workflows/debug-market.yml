@@ -1,0 +1,60 @@
+name: Debug Market tab in shinylive
+on:
+  push:
+    branches: [debug-market]
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: r-lib/actions/setup-r@v2
+        with: { use-public-rspm: true }
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::shinylive
+            any::shiny
+            any::dplyr
+            any::plotly
+            any::reactable
+      - run: Rscript -e 'shinylive::export("app", "_site/app")'
+      - run: |
+          pip install playwright >/dev/null && python -m playwright install --with-deps chromium >/dev/null
+          (cd _site && python -m http.server 8000 >/dev/null 2>&1 &)
+          sleep 2
+          cat > t.py <<'PY'
+          import asyncio
+          from playwright.async_api import async_playwright
+          async def main():
+              async with async_playwright() as p:
+                  b = await p.chromium.launch()
+                  pg = await b.new_page(viewport={"width": 1400, "height": 900})
+                  logs = []
+                  pg.on("console", lambda m: logs.append(f"[{m.type}] {m.text}"))
+                  pg.on("pageerror", lambda e: logs.append(f"[pageerror] {e}"))
+                  await pg.goto("http://localhost:8000/app/")
+                  fr = None
+                  for _ in range(120):
+                      await pg.wait_for_timeout(2000)
+                      for f in pg.frames:
+                          try:
+                              if await f.query_selector("a[data-value='market']"):
+                                  fr = f
+                          except Exception:
+                              pass
+                      if fr: break
+                  print("app frame found:", fr is not None)
+                  await fr.click("a[data-value='market']")
+                  await pg.wait_for_timeout(45000)
+                  for oid in ["bubbles", "commit_heat", "team_table"]:
+                      info = await fr.evaluate(f"""() => {{ const e = document.getElementById('{oid}');
+                          if (!e) return 'missing';
+                          return 'class=' + e.className + ' | h=' + e.offsetHeight + ' | svg=' + e.querySelectorAll('svg').length +
+                                 ' | text=' + e.innerText.slice(0, 400); }}""")
+                      print(oid, "=>", info)
+                  print("---- console ----")
+                  for l in logs[-80:]: print(l[:600])
+                  await b.close()
+          asyncio.run(main())
+          PY
+          python t.py
