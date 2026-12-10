@@ -6,6 +6,7 @@ A front office wants to spend its salary cap (AAV) on a roster that finishes top
 
 **Live app (GitHub Pages):** https://nghia-trinh.github.io/NBA-Contract-Explorer/  
 **Backup (Posit Connect Cloud):** https://01a2611a-5fd2-dd11-d76f-845756ae2f6d.share.connect.posit.cloud  
+**Semester report (PDF):** [report/NBA_Roster_Planner_Semester_Report.pdf](report/NBA_Roster_Planner_Semester_Report.pdf)  
 **Recorded presentation (video):** _add the video link here_  
 **Slides:** [slides/Nolan_STAT6341_Final_Presentation.pptx](slides/Nolan_STAT6341_Final_Presentation.pptx) (script: [slides/Nolan_STAT6341_Presentation_Script.docx](slides/Nolan_STAT6341_Presentation_Script.docx))
 
@@ -21,6 +22,7 @@ app/app.R                     # Shiny app (reads app/app_data.rds)
 app/app_data.rds              # small data file written by analysis.qmd
 data/                         # contract-season panel 2021-22 to 2026-27, and Spotrac contracts (future commitments)
 slides/                       # final presentation deck and script
+report/                       # semester report (PDF)
 images/                       # app screenshots
 app/manifest.json             # package list for Posit Connect Cloud
 site/index.html               # GitHub Pages entry page (opens /app/)
@@ -49,6 +51,8 @@ site/index.html               # GitHub Pages entry page (opens /app/)
 | Null | 0.500 by definition | 0.500 | 0.243 |
 
 The stacked ensemble has no CV AUC because it is built from the other models' cross-validated predictions, so those folds cannot score it fairly; it is judged on the test set only. The null model predicts the same rate for everyone, so its AUC is 0.50 by definition.
+
+The Bayesian model was checked with the course's full workflow: rstanarm default and Student-t priors and a team random intercept give the same test AUC (0.88); PSIS-LOO prefers the Normal(0, 1) model; all R-hat ≤ 1.003; posterior predictive checks reproduce the bargain rate in every contract type; and the test-set predictions are well calibrated.
 
 XGBoost is best in cross-validation; all models are within noise of each other on the 97-season test set. The app uses the Bayesian logistic regression because it gives every player a credible interval and supports the price what-if. All R-hat values are 1.00. The strongest signal is `fv_gap` (already worth more than his pay last season); age pushes the other way. Stage 1 test RMSE is $9.5M vs $17.5M for the null.
 
