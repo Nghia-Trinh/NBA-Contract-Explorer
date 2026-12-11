@@ -21,6 +21,8 @@ Stage 1 price of what the player actually produced beats his AAV. Stage 2 predic
 the season with a set of classifiers, a stacked ensemble, the pretrained lasso and a Bayesian
 logistic regression.
 
+**Using it during the regular season.** The predictions are made before the season from last season's stats, so in-season they are a preseason baseline for trade-deadline, extension, buyout and injury-replacement decisions. To refresh them, add the current season's stats to the panel and re-render this file (for example, at the All-Star break).
+
 Render from the repository root: `quarto render analysis.qmd`. The last chunk writes `app/app_data.rds`,
 the only file the Shiny app reads.
 
