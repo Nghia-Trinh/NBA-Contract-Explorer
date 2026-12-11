@@ -12,7 +12,7 @@ The Lineup Builder adds a risk check for a five-man core: expected bargains, the
 
 **Live app (GitHub Pages):** https://nghia-trinh.github.io/NBA-Contract-Explorer/  
 **Backup (Posit Connect Cloud):** https://01a2611a-5fd2-dd11-d76f-845756ae2f6d.share.connect.posit.cloud  
-**Semester report (PDF):** [report/NBA_Roster_Planner_Semester_Report.pdf](report/NBA_Roster_Planner_Semester_Report.pdf)  
+**Semester report (PDF), choose a language:** [English](report/NBA_Roster_Planner_Semester_Report.pdf) | [Español](report/NBA_Roster_Planner_Semester_Report_ES.pdf) | [Deutsch](report/NBA_Roster_Planner_Semester_Report_DE.pdf) | [Français](report/NBA_Roster_Planner_Semester_Report_FR.pdf) | [中文](report/NBA_Roster_Planner_Semester_Report_ZH.pdf) | [Português](report/NBA_Roster_Planner_Semester_Report_PT.pdf)  
 **Recorded presentation (video):** _add the video link here_  
 **Slides:** [slides/Nolan_STAT6341_Final_Presentation.pptx](slides/Nolan_STAT6341_Final_Presentation.pptx) (script: [slides/Nolan_STAT6341_Presentation_Script.docx](slides/Nolan_STAT6341_Presentation_Script.docx))
 
@@ -38,7 +38,7 @@ app/app.R                     # Shiny app (reads app/app_data.rds)
 app/app_data.rds              # small data file written by analysis.qmd
 data/                         # contract-season panel 2021-22 to 2026-27, and Spotrac contracts (future commitments)
 slides/                       # final presentation deck and script
-report/                       # semester report (PDF)
+report/                       # semester report (PDF) in English, Spanish, German, French, Chinese and Portuguese
 images/                       # app screenshots
 app/manifest.json             # package list for Posit Connect Cloud
 site/index.html               # GitHub Pages entry page (opens /app/)
