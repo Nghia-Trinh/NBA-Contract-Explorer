@@ -20,6 +20,16 @@ The Lineup Builder adds a risk check for a five-man core: expected bargains, the
 
 ![Landing page](images/app_home.png)
 
+## Using it during the regular season
+
+The estimates are made **before** the season, from last season's stats. A GM can still use the app during the season:
+
+- **Trade deadline:** rank trade targets in the Bargain Finder and use the price what-if on the salary you would take back. Then re-run the Lineup Builder's risk check on the roster after the trade.
+- **Rivals:** the Market tab shows which teams have cap room and long commitments, so you know who can bid for the same players.
+- **Extensions and buyouts:** check an extension offer against the break-even salary. Contracts with a low P(bargain) and a narrow range are the clearest buyout or trade candidates.
+- **Injuries:** filter by price and contract type to find replacement targets; minimum deals are almost always bargains.
+- **Keep in mind:** the numbers do not update with this season's games. During the season, treat them as a preseason baseline. To refresh them, re-run `analysis.qmd` with current stats (for example, at the All-Star break).
+
 ## Repository layout
 
 ```

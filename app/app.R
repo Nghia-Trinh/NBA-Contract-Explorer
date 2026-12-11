@@ -152,6 +152,20 @@ ui <- navbarPage(
           p(span(class = "step", "4"), strong("Model Lab: "), "check the evidence behind every number."),
           actionButton("go_lab", "Open the Model Lab", class = "btn-sm")),
         div(class = "card",
+          h4("Using it during the regular season"),
+          tags$ul(
+            tags$li(strong("Trade deadline: "), "rank trade targets in the Bargain Finder, price the salary you take
+                    back with the what-if, and re-run the Lineup Builder's risk check on the roster after the trade."),
+            tags$li(strong("Rivals: "), "the Market tab shows which teams have cap room and long commitments, so you
+                    know who can bid for the same players."),
+            tags$li(strong("Extensions and buyouts: "), "price an extension offer against the break-even salary; contracts
+                    with a low P(bargain) and a narrow range are the clearest buyout or trade candidates."),
+            tags$li(strong("Injuries: "), "filter by price and contract type to find replacement targets; minimum deals
+                    are almost always bargains."),
+            tags$li(strong("Keep in mind: "), "the estimates are made before the season from last season's stats and do
+                    not update with this season's games. During the season, treat them as a preseason baseline and
+                    re-run analysis.qmd with current stats (for example, at the All-Star break) to refresh them."))),
+        div(class = "card",
           h4("Limits to keep in mind"),
           tags$ul(
             tags$li("\"Bargain\" means value at market prices, not wins."),
