@@ -13,7 +13,6 @@ The Lineup Builder adds a risk check for a five-man core: expected bargains, the
 **Live app (GitHub Pages):** https://nghia-trinh.github.io/NBA-Contract-Explorer/  
 **Backup (Posit Connect Cloud):** https://01a2611a-5fd2-dd11-d76f-845756ae2f6d.share.connect.posit.cloud  
 **Semester report (PDF), choose a language:** [English](report/NBA_Roster_Planner_Semester_Report.pdf) | [Español](report/NBA_Roster_Planner_Semester_Report_ES.pdf) | [Deutsch](report/NBA_Roster_Planner_Semester_Report_DE.pdf) | [Français](report/NBA_Roster_Planner_Semester_Report_FR.pdf) | [中文](report/NBA_Roster_Planner_Semester_Report_ZH.pdf) | [Português](report/NBA_Roster_Planner_Semester_Report_PT.pdf)  
-**Recorded presentation (video):** _add the video link here_  
 **Slides:** [slides/Nolan_STAT6341_Final_Presentation.pptx](slides/Nolan_STAT6341_Final_Presentation.pptx) (script: [slides/Nolan_STAT6341_Presentation_Script.docx](slides/Nolan_STAT6341_Presentation_Script.docx))
 
 **Landing page:**
