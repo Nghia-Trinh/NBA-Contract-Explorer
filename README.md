@@ -42,7 +42,7 @@ Before the season starts, this project estimates the probability that each 2026-
 - **8 models compared** on player-grouped cross-validation: logistic regression, elastic net, random forest, XGBoost, a stacked ensemble, a pretrained lasso and a Bayesian logistic regression, plus a null baseline.
 - **Full Bayesian workflow:** prior sensitivity, a hierarchical team model, PSIS-LOO, posterior predictive checks, HDIs and odds ratios.
 - **Strongest signal:** a player already worth more than his pay last season. A one-SD larger fair-value gap multiplies the odds of a bargain by about **5.5**.
-- **Hedging in action:** five max contracts ($305M) expect 0.1 bargains and put **$296M** at risk. Tatum plus four high-probability deals ($96M) expect 3.9 bargains and put **$63M** at risk.
+- **Hedging in action:** five max contracts (\$305M) expect 0.1 bargains and put **\$296M** at risk. Tatum plus four high-probability deals (\$96M) expect 3.9 bargains and put **\$63M** at risk.
 
 ## The app
 
@@ -80,7 +80,7 @@ The numbers do not update with this season's games. In-season, treat them as a p
 ## Method
 
 1. **Data:** 1,086 contract-seasons from 2021-22 to 2026-27 (566 contracts, 547 players). Spotrac contracts are joined to Basketball-Reference, xRAPM.com and NBA.com stats.
-2. **Stage 1, fair value:** a linear regression of log(AAV) learns what the market pays for production. Its test error is $9.5M per contract, against $17.5M for a naive guess.
+2. **Stage 1, fair value:** a linear regression of log(AAV) learns what the market pays for production. Its test error is \$9.5M per contract, against \$17.5M for a naive guess.
 3. **Outcome:** a season is a bargain when the fair value of what the player actually produced beats his AAV. That happened in 56% of 409 labelled seasons.
 4. **Stage 2, prediction:** classifiers predict that outcome from 17 predictors known before the season, using tidymodels `workflow_set()`, `stacks`, `ptLasso` and `rstanarm`.
 5. **Validation:** a 75/25 split by player, plus 10-fold cross-validation repeated three times and grouped by player.
